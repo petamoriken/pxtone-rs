@@ -2,7 +2,7 @@ use crate::error::PxtoneError;
 use crate::event::EVENT_DEFAULT_BASIC_KEY;
 use crate::pulse::frequency::FrequencyTable;
 use crate::pulse::noise::Noise;
-use crate::pulse::noise_builder::NoiseBuilder;
+use crate::pulse::noise_builder::build_noise;
 use crate::pulse::oscillator::{Oscillator, Point};
 use crate::pulse::pcm::Pcm;
 use crate::reader::Reader;
@@ -425,7 +425,6 @@ impl Woice {
   // ---- Sample buffer preparation ----
   pub(crate) fn tone_ready_sample(
     &mut self,
-    noise_builder: &mut NoiseBuilder,
     frequency: &FrequencyTable,
     raw_data: &[u8],
   ) -> Result<(), PxtoneError> {
@@ -469,8 +468,7 @@ impl Woice {
         }
         VoiceData::Noise(noise) => {
           let body_frames = noise.frame_count_44k;
-          let pcm =
-            noise_builder.build_noise(noise, channels, sample_rate, bits_per_sample, frequency)?;
+          let pcm = build_noise(noise, channels, sample_rate, bits_per_sample, frequency)?;
           instance.body_frames = body_frames;
           instance.samples = frames_from_le_bytes(pcm.samples());
         }
@@ -555,12 +553,11 @@ impl Woice {
 
   pub(crate) fn tone_ready(
     &mut self,
-    noise_builder: &mut NoiseBuilder,
     frequency: &FrequencyTable,
     sample_rate: u32,
     raw_data: &[u8],
   ) -> Result<(), PxtoneError> {
-    self.tone_ready_sample(noise_builder, frequency, raw_data)?;
+    self.tone_ready_sample(frequency, raw_data)?;
     self.tone_ready_envelope(sample_rate)?;
     Ok(())
   }
