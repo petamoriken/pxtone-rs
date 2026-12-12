@@ -10,7 +10,7 @@ jobs:
   test-rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -24,10 +24,10 @@ jobs:
   test-refs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2.0.5
+        uses: denoland/setup-deno@v2
 
       - name: Compare the snapshots against the reference renders
         run: deno task test:refs
@@ -35,7 +35,7 @@ jobs:
   test-wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -52,7 +52,7 @@ jobs:
           echo "$PWD/binaryen-${TAG}/bin" >> $GITHUB_PATH
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2.0.5
+        uses: denoland/setup-deno@v2
 
       - name: Run WASM tests
         run: deno task test:wasm
