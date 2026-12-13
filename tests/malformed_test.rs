@@ -311,3 +311,38 @@ fn rejects_text_longer_than_the_file() {
   data.extend_from_slice(b"short");
   assert!(service().read(data).is_err());
 }
+
+/// An `effeDELA` chunk.
+fn delay(unit: u16, rate: f32, frequency: f32) -> Vec<u8> {
+  let mut body = Vec::new();
+  body.extend_from_slice(&unit.to_le_bytes());
+  body.extend_from_slice(&0u16.to_le_bytes()); // group
+  body.extend_from_slice(&rate.to_le_bytes());
+  body.extend_from_slice(&frequency.to_le_bytes());
+  body
+}
+
+/// The delay line is `sample rate / frequency` samples (times the beat or the
+/// measure). The C++ `malloc`s it and returns `pxtnERR_memory` when it cannot,
+/// where a tiny frequency saturated the length and `vec!` aborted, and a
+/// negative one quietly had no delay.
+#[test]
+fn refuses_a_delay_line_it_cannot_allocate() {
+  let song = |frequency: f32| {
+    Song::new()
+      .master(480, 4, 120.0)
+      .units(1)
+      .chunk(b"effeDELA", &delay(2, 33.0, frequency))
+      .events(&[(0, 0, 1, 480)])
+      .end()
+  };
+  assert!(play(song(3.0), 64).is_ok());
+  for frequency in [1e-30, -3.0, f32::NAN] {
+    let mut svc = service();
+    svc.read(song(frequency)).unwrap();
+    assert!(
+      matches!(svc.tones_ready(), Err(PxtoneError::OutOfMemory)),
+      "frequency {frequency}"
+    );
+  }
+}

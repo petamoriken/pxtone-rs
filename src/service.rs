@@ -823,7 +823,7 @@ impl PxtoneService {
         self.master.beats_per_measure,
         self.master.beat_tempo,
         sample_rate,
-      );
+      )?;
     }
     for od in &mut self.overdrives {
       od.tone_ready();
