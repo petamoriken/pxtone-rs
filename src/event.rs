@@ -192,7 +192,7 @@ impl EventList {
   ) -> Result<(), PxtoneError> {
     let _size = r.read_i32()?;
     let unit_index = r.read_u16()?;
-    let event_kind = r.read_u16()? as u8;
+    let event_kind = r.read_u16()?;
     let data_count = r.read_u16()?;
     let rrr = r.read_u16()?;
     let event_count = r.read_u32()?;
@@ -200,9 +200,12 @@ impl EventList {
     if data_count != 2 {
       return Err(PxtoneError::UnknownFormat);
     }
+    // Checked before narrowing, as the C++ checks the `uint16_t`: 0x0101 is
+    // not ON.
     if (event_kind as usize) >= EVENT_KIND_COUNT {
       return Err(PxtoneError::UnknownFormat);
     }
+    let event_kind = event_kind as u8;
     if check_rrr && rrr != 0 {
       return Err(PxtoneError::UnknownFormat);
     }

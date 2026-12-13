@@ -167,7 +167,10 @@ impl Master {
       absolute = absolute.wrapping_add(tick_delta);
       let tick = absolute;
 
-      match status as u8 {
+      // The C++ switches on the whole `int32_t`, so 0x107 is unknown rather
+      // than TICKS_PER_BEAT.
+      let status = u8::try_from(status).map_err(|_| PxtoneError::UnknownFormat)?;
+      match status {
         EVENT_KIND_TICKS_PER_BEAT | EVENT_KIND_BEAT_TEMPO | EVENT_KIND_BEATS_PER_MEASURE
           if tick != 0 =>
         {

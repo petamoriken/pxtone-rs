@@ -549,3 +549,65 @@ fn measures_a_song_of_events_before_the_start_from_zero() {
   svc.read(data).unwrap();
   assert_eq!(svc.master().measure_count(), 1);
 }
+
+/// An x4x project assembled one chunk at a time.
+fn x4x(chunks: &[(&[u8; 8], Vec<u8>)]) -> Vec<u8> {
+  let mut out = b"PTCOLLAGE-060930".to_vec();
+  out.extend_from_slice(&[0, 0, 0, 0]);
+  for (code, body) in chunks {
+    out.extend_from_slice(*code);
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+  }
+  out.extend_from_slice(b"END=====");
+  out.extend_from_slice(&0u32.to_le_bytes());
+  out
+}
+
+/// An x4x `evenMAST` chunk of `(status, tick, value)` records.
+fn x4x_master(records: &[(u32, i32, i32)]) -> Vec<u8> {
+  let mut body = Vec::new();
+  body.extend_from_slice(&3u16.to_le_bytes()); // data count
+  body.extend_from_slice(&0u16.to_le_bytes()); // rrr
+  body.extend_from_slice(&(records.len() as u32).to_le_bytes());
+  for &(status, tick, value) in records {
+    var_int(&mut body, status as i32);
+    var_int(&mut body, tick);
+    var_int(&mut body, value);
+  }
+  body
+}
+
+/// An x4x `evenUNIT` chunk of one kind's `(tick, value)` records.
+fn x4x_events(kind: u16, records: &[(i32, i32)]) -> Vec<u8> {
+  let mut body = Vec::new();
+  body.extend_from_slice(&0u16.to_le_bytes()); // unit
+  body.extend_from_slice(&kind.to_le_bytes());
+  body.extend_from_slice(&2u16.to_le_bytes()); // data count
+  body.extend_from_slice(&0u16.to_le_bytes()); // rrr
+  body.extend_from_slice(&(records.len() as u32).to_le_bytes());
+  for &(tick, value) in records {
+    var_int(&mut body, tick);
+    var_int(&mut body, value);
+  }
+  body
+}
+
+/// The C++ checks an x4x master status and event kind at their full width,
+/// where narrowing them to `u8` first took 0x107 for TICKS_PER_BEAT and 0x101
+/// for ON.
+#[test]
+fn checks_x4x_kinds_at_their_full_width() {
+  const TICKS_PER_BEAT: u32 = 7;
+  const ON: u16 = 1;
+  let read = |status: u32, kind: u16| {
+    service().read(x4x(&[
+      (b"evenMAST", x4x_master(&[(status, 0, 480)])),
+      (b"pxtnUNIT", vec![0, 0, 0, 0]), // type, group
+      (b"evenUNIT", x4x_events(kind, &[(0, 480)])),
+    ]))
+  };
+  read(TICKS_PER_BEAT, ON).unwrap();
+  assert!(read(0x100 | TICKS_PER_BEAT, ON).is_err());
+  assert!(read(TICKS_PER_BEAT, 0x100 | ON).is_err());
+}
