@@ -388,3 +388,47 @@ fn decodes_oggv_by_the_stream_not_the_header() {
     );
   }
 }
+
+/// A `matePTN ` chunk holding a `.ptnoise` design.
+fn ptn(voice_flags: u32, ptnoise: &[u8]) -> Vec<u8> {
+  let mut body = Vec::new();
+  body.extend_from_slice(&0u16.to_le_bytes());
+  body.extend_from_slice(&0x6000u16.to_le_bytes()); // basic key
+  body.extend_from_slice(&voice_flags.to_le_bytes());
+  body.extend_from_slice(&1.0f32.to_le_bytes()); // tuning
+  body.extend_from_slice(&1i32.to_le_bytes()); // rrr
+  body.extend_from_slice(ptnoise);
+  body
+}
+
+/// `drum_bass1.ptnoise` with its length replaced by `frames`.
+fn ptnoise_of_length(frames: u32) -> Vec<u8> {
+  let original = std::fs::read("tests/sample/ptnoise/drum_bass1.ptnoise").unwrap();
+  let mut stated = 12;
+  while original[stated] & 0x80 != 0 {
+    stated += 1;
+  }
+  let mut out = original[..12].to_vec();
+  var_int(&mut out, frames as i32);
+  out.extend_from_slice(&original[stated + 1..]);
+  out
+}
+
+/// A noise design is clamped to 480000 frames when it is rendered. Its
+/// length was read before that, and a BEATFIT voice derives its pitch from
+/// it, so a longer design played at the wrong pitch; the C++ reads it after.
+#[test]
+fn fits_a_noise_to_the_frames_it_rendered() {
+  let render = |frames| {
+    let data = Song::new()
+      .master(480, 4, 120.0)
+      .units(1)
+      .chunk(b"matePTN ", &ptn(0x4, &ptnoise_of_length(frames)))
+      .events(&[(0, 0, 1, 480 * 4)])
+      .end();
+    play(data, 44100).unwrap()
+  };
+  let clamped = render(480_000);
+  assert!(clamped.iter().any(|&b| b != 0));
+  assert!(render(500_000) == clamped);
+}

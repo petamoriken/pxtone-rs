@@ -488,9 +488,11 @@ impl Woice {
           update_wave_ptv(pan, volume, true, wave, &mut instance, channels);
         }
         VoiceData::Noise(noise) => {
-          let body_frames = noise.frame_count_44k;
           let pcm = build_noise(noise, channels, sample_rate, bits_per_sample, frequency)?;
-          instance.body_frames = body_frames;
+          // After the render, which clamps the length to 480000 frames; read
+          // before it, a longer design looped through frames it never had.
+          // The C++ reads `get_smp_num_44k()` after `BuildNoise` too.
+          instance.body_frames = noise.frame_count_44k;
           instance.samples = frames_from_le_bytes(pcm.samples())?;
         }
         VoiceData::OggVorbis(ogg) => {
