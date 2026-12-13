@@ -16,6 +16,7 @@ pub mod service;
 pub mod text;
 pub mod unit;
 
+pub(crate) mod buffer;
 pub(crate) mod effect;
 pub(crate) mod pulse;
 pub(crate) mod reader;

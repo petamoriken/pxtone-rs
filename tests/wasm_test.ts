@@ -408,3 +408,102 @@ Deno.test("decoded ptnoise matches reference (wasm)", async () => {
     );
   }
 });
+
+// ---- Malformed files: refused, not trapped ----
+
+/** Appends a pxtone variable-length integer. */
+function varInt(out: number[], value: number) {
+  let v = value >>> 0;
+  while (v >= 0x80) {
+    out.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  out.push(v);
+}
+
+function le32(out: number[], value: number) {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, value >>> 0, true);
+  out.push(...b);
+}
+
+function chunk(out: number[], code: string, body: number[]) {
+  out.push(...new TextEncoder().encode(code));
+  le32(out, body.length);
+  out.push(...body);
+}
+
+/**
+ * A one-unit v5 song whose only instrument is a square PTV voice with an
+ * envelope that lasts `x` frames of `fps`.
+ */
+function songWithEnvelope(fps: number, x: number): Uint8Array {
+  const out = [...new TextEncoder().encode("PTCOLLAGE-071119"), 0, 0, 0, 0];
+  const master = [0xe0, 0x01, 4]; // 480 ticks per beat, 4 beats
+  const tempo = new Uint8Array(4);
+  new DataView(tempo.buffer).setFloat32(0, 120, true);
+  master.push(...tempo, 0, 0, 0, 0, 0, 0, 0, 0);
+  chunk(out, "MasterV5", master);
+  chunk(out, "num UNIT", [1, 0, 0, 0]);
+
+  const ptv = [...new TextEncoder().encode("PTVOICE-")];
+  le32(ptv, 20060111);
+  le32(ptv, 0);
+  for (const v of [0x4500, 0, 0, 1]) varInt(ptv, v); // key, work, work, voices
+  for (const v of [0x4500, 128, 64, 0x3f800000, 2, 3]) varInt(ptv, v);
+  for (const v of [0, 2, 256]) varInt(ptv, v); // coordinate, 2 points, reso
+  ptv.push(0, 64, 128, 0xc0);
+  for (const v of [fps, 1, 0, 1, x, 128, 10, 0]) varInt(ptv, v); // envelope
+  const mate = [0, 0, 0, 0, 0, 0, 0x80, 0x3f];
+  le32(mate, ptv.length);
+  chunk(out, "matePTV ", [...mate, ...ptv]);
+
+  chunk(out, "Event V5", [1, 0, 0, 0, 0, 0, 1, 0xe0, 0x03]);
+  out.push(...new TextEncoder().encode("pxtoneND"), 0, 0, 0, 0);
+  return new Uint8Array(out);
+}
+
+Deno.test("refuses a file it cannot allocate for, without trapping (wasm)", () => {
+  const ready = (data: Uint8Array) => {
+    const ptr = alloc(data.length);
+    new Uint8Array(memory.buffer, ptr, data.length).set(data);
+    const svc = service_new(2, 44100);
+    try {
+      if (service_read(svc, ptr, data.length) !== 0) {
+        throw new Error("service_read refused it");
+      }
+      return service_tones_ready(svc);
+    } finally {
+      dealloc(ptr, data.length);
+      service_free(svc);
+    }
+  };
+  if (ready(songWithEnvelope(1000, 10)) !== 0) {
+    throw new Error("a short envelope should be ready");
+  }
+  // 2^31 - 1 frames of 1 fps at 44.1 kHz: a 4 GiB envelope table, past what
+  // wasm32 can address. That trapped; it is now pxtnERR_memory's -1.
+  if (ready(songWithEnvelope(1, 0x7fffffff)) !== -1) {
+    throw new Error("a 4 GiB envelope should be refused");
+  }
+});
+
+Deno.test("refuses a noise render it cannot allocate for, without trapping (wasm)", async () => {
+  const dir = join(projectRoot, "tests/sample/ptnoise");
+  const [first] = [...Deno.readDirSync(dir)].map((e) => e.name).sort();
+  const data = await Deno.readFile(join(dir, first));
+  const ptr = alloc(data.length);
+  new Uint8Array(memory.buffer, ptr, data.length).set(data);
+  // The C++ takes any rate. At 2^32 - 1 Hz the render is tens of gigabytes:
+  // the buffer size wrapped in u32 and the render wrote past it, a trap.
+  const svc = service_new(2, 0xffffffff);
+  try {
+    const [, len] = service_render_noise(svc, ptr, data.length);
+    if (len !== 0) {
+      throw new Error("an unallocatable noise render should fail");
+    }
+  } finally {
+    dealloc(ptr, data.length);
+    service_free(svc);
+  }
+});

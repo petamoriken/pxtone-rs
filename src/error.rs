@@ -13,6 +13,8 @@ pub enum PxtoneError {
   OggVorbis(lewton::VorbisError),
   /// Audio format conversion failed.
   PcmConvert,
+  /// A buffer the file asks for could not be allocated.
+  OutOfMemory,
   /// A required chunk header was not found.
   InvalidCode,
   /// The requested operation is not permitted for this file.
@@ -32,6 +34,7 @@ impl core::fmt::Display for PxtoneError {
       PxtoneError::Unsupported(s) => write!(f, "Unsupported: {s}"),
       PxtoneError::OggVorbis(e) => write!(f, "Ogg Vorbis error: {e}"),
       PxtoneError::PcmConvert => write!(f, "PCM conversion error"),
+      PxtoneError::OutOfMemory => write!(f, "Out of memory"),
       PxtoneError::InvalidCode => write!(f, "Invalid code"),
       PxtoneError::AntiOperation => write!(f, "Anti-operation (edit forbidden)"),
       PxtoneError::WoiceFull => write!(f, "Woice table full"),

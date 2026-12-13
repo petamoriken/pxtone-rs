@@ -77,6 +77,18 @@ impl Master {
     }
   }
 
+  /// Whether the song length and the tempo can be divided by: the measure
+  /// count divides by `ticks_per_beat` and `beats_per_measure`, and playback
+  /// divides by the rate the tempo gives. The C++ divides by zero on the
+  /// first two, and a NaN tempo slips past the `rate <= 0` guards and left
+  /// `moo` walking all of `u32` to find when an event fires.
+  pub(crate) fn is_playable(&self) -> bool {
+    self.ticks_per_beat != 0
+      && self.beats_per_measure != 0
+      && self.beat_tempo > 0.0
+      && self.beat_tempo.is_finite()
+  }
+
   pub(crate) fn adjust_measure_count(&mut self, tick: u32) {
     let b_count = tick.div_ceil(self.ticks_per_beat as u32);
     let m_count = b_count.div_ceil(self.beats_per_measure as u32);
@@ -152,10 +164,13 @@ impl Master {
       let status = r.read_var_u32()?;
       let tick_delta = r.read_var_i32()?;
       let volume = r.read_var_i32()?;
-      absolute += tick_delta;
+      absolute = absolute.wrapping_add(tick_delta);
       let tick = absolute;
 
-      match status as u8 {
+      // The C++ switches on the whole `int32_t`, so 0x107 is unknown rather
+      // than TICKS_PER_BEAT.
+      let status = u8::try_from(status).map_err(|_| PxtoneError::UnknownFormat)?;
+      match status {
         EVENT_KIND_TICKS_PER_BEAT | EVENT_KIND_BEAT_TEMPO | EVENT_KIND_BEATS_PER_MEASURE
           if tick != 0 =>
         {

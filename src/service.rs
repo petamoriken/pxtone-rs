@@ -314,6 +314,10 @@ pub struct PxtoneService {
   moo_sample_end: u32,
   moo_sample_repeat: u32,
   moo_sample_start: u32,
+  /// Whether the next events dispatched are the catch-up to a start position
+  /// past the beginning. Only those resume a note part way through; see
+  /// [`PxtoneService::process_event`].
+  moo_seeking: bool,
   moo_sample_smooth: u32,
   moo_output_clip: i32,
   moo_ticks_per_beat: u16,
@@ -363,6 +367,7 @@ impl PxtoneService {
       moo_sample_end: 0,
       moo_sample_repeat: 0,
       moo_sample_start: 0,
+      moo_seeking: false,
       moo_sample_smooth: 0,
       moo_output_clip: MAX_OUTPUT_AMPLITUDE,
       moo_ticks_per_beat: 0,
@@ -452,7 +457,7 @@ impl PxtoneService {
       &self.frequency,
     )?;
     Ok(NoiseWave {
-      samples: pcm.samples().to_vec(),
+      samples: pcm.into_samples(),
       channels: self.dst_channels,
       sample_rate: self.dst_sample_rate,
     })
@@ -487,6 +492,10 @@ impl PxtoneService {
       self.x3x_tuning_key_event()?;
       self.x3x_add_tuning_event();
       self.x3x_set_voice_names();
+    }
+
+    if !self.master.is_playable() {
+      return Err(PxtoneError::BrokenFile);
     }
 
     let max_event_tick = self.events.get_max_tick() as u32;
@@ -819,7 +828,7 @@ impl PxtoneService {
         self.master.beats_per_measure,
         self.master.beat_tempo,
         sample_rate,
-      );
+      )?;
     }
     for od in &mut self.overdrives {
       od.tone_ready();
@@ -893,6 +902,7 @@ impl PxtoneService {
     self.tones_clear();
     self.moo_event_index = 0;
     self.moo_init_unit_tone();
+    self.moo_seeking = self.moo_sample_start > 0;
     self.playback_ended = false;
     Ok(())
   }
@@ -943,14 +953,13 @@ impl PxtoneService {
   }
 
   fn moo_reset_voice_on(&mut self, unit_idx: usize, woice_idx: usize) {
-    if self.woices.is_empty() {
+    // An instrument that does not exist leaves the unit as it was: the C++'s
+    // `Woice_Get` returns NULL for it and `_moo_ResetVoiceOn` returns early.
+    // Clamping played the last instrument instead (and a negative number,
+    // cast to `usize`, too).
+    if woice_idx >= self.woices.len() || unit_idx >= self.units.len() {
       return;
     }
-    if unit_idx >= self.units.len() {
-      return;
-    }
-
-    let woice_idx = woice_idx.min(self.woices.len() - 1);
 
     // Collect voice_flags from the woice
     let voice_count = self.woices[woice_idx].voices.len();
@@ -1045,7 +1054,7 @@ impl PxtoneService {
     // through the full path, so subtract 1).
     let end_safe = self
       .moo_sample_end
-      .saturating_sub(self.moo_sample_count + 1);
+      .saturating_sub(self.moo_sample_count.saturating_add(1));
 
     // Samples until a fade-out returns false (N decrements succeed before the
     // (N+1)th call returns false at fade_count == 0).
@@ -1114,6 +1123,7 @@ impl PxtoneService {
 
       self.process_event(&ev, u, tick, sample_end, samples_per_tick);
     }
+    self.moo_seeking = false;
 
     // ---- 3. Mix + advance → group accumulation ----
     {
@@ -1166,7 +1176,9 @@ impl PxtoneService {
     );
 
     // ---- 5. Increment ----
-    self.moo_sample_count += 1;
+    // Saturating: a start of `u32::MAX`, which the wasm API passes straight
+    // through, wrapped to 0 and played the whole song instead of nothing.
+    self.moo_sample_count = self.moo_sample_count.saturating_add(1);
     self.moo_time_pan_index = (time_pan_idx + 1) & (BUFSIZE_TIMEPAN - 1);
 
     // ---- 6. Fade processing ----
@@ -1385,7 +1397,14 @@ impl PxtoneService {
 
         // Pre-compute values needed for mid-note seek sample_pos correction.
         // elapsed > 0 means we started playback after this note's ON tick.
-        let elapsed = tick - ev.tick;
+        //
+        // Only for the seek itself, which is ours: the C++ starts every note
+        // from the top of its wave, and so do we otherwise. Past a loop wrap,
+        // the notes still sounding at the repeat point are dispatched with
+        // their ON tick behind, and so is a note whose tick a long sample
+        // skips over; resuming those part way silenced a one-shot voice that
+        // the C++ plays again from the start.
+        let elapsed = if self.moo_seeking { tick - ev.tick } else { 0 };
         let unit_key = self.units[u].key;
         let unit_tuning = self.units[u].tuning;
         let unit_freq = self.frequency.get2(unit_key) * self.moo_sample_stride;
@@ -1490,16 +1509,12 @@ impl PxtoneService {
         }
       }
       EVENT_KIND_KEY => self.units[u].tone_key(ev.value),
-      EVENT_KIND_PAN_VOLUME => {
-        self.units[u].tone_pan_volume(self.dst_channels as u32, ev.value as u32)
+      EVENT_KIND_PAN_VOLUME => self.units[u].tone_pan_volume(self.dst_channels as u32, ev.value),
+      EVENT_KIND_PAN_TIME => {
+        self.units[u].tone_pan_time(self.dst_channels as u32, ev.value, self.dst_sample_rate)
       }
-      EVENT_KIND_PAN_TIME => self.units[u].tone_pan_time(
-        self.dst_channels as u32,
-        ev.value as u32,
-        self.dst_sample_rate,
-      ),
-      EVENT_KIND_VELOCITY => self.units[u].tone_velocity(ev.value as u32),
-      EVENT_KIND_VOLUME => self.units[u].tone_volume(ev.value as u32),
+      EVENT_KIND_VELOCITY => self.units[u].tone_velocity(ev.value),
+      EVENT_KIND_VOLUME => self.units[u].tone_volume(ev.value),
       EVENT_KIND_PORTAMENT => {
         let v = (ev.value as f32 * samples_per_tick) as u32;
         self.units[u].tone_portament(v);

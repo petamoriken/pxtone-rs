@@ -1,7 +1,8 @@
+use crate::buffer::zeroed;
 use crate::error::PxtoneError;
 use crate::reader::Reader;
 use crate::unit::{MAX_GROUP_COUNT, MixPlanes};
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[repr(u16)]
@@ -59,13 +60,18 @@ impl Delay {
   }
 
   /// Prepares before playback: allocates the delay buffer
-  pub(crate) fn tone_ready(&mut self, beats_per_measure: u8, beat_tempo: f32, sample_rate: u32) {
+  pub(crate) fn tone_ready(
+    &mut self,
+    beats_per_measure: u8,
+    beat_tempo: f32,
+    sample_rate: u32,
+  ) -> Result<(), PxtoneError> {
     self.buffer_size = 0;
-    self.bufs[0].clear();
-    self.bufs[1].clear();
+    self.bufs[0] = Vec::new();
+    self.bufs[1] = Vec::new();
 
     if self.frequency == 0.0 || self.rate == 0.0 {
-      return;
+      return Ok(());
     }
 
     self.offset = 0;
@@ -76,19 +82,26 @@ impl Delay {
     //   _smp_num = (int32_t)( sps * 60 / beat_tempo / _freq );
     // In `f64` the length comes out a sample longer for some tempos, which
     // shifts the whole delay line and feeds back.
-    self.buffer_size = match self.unit {
-      DelayUnit::Beat => ((sample_rate as i32 * 60) as f32 / beat_tempo / self.frequency) as usize,
+    let length = match self.unit {
+      DelayUnit::Beat => (sample_rate as i32 * 60) as f32 / beat_tempo / self.frequency,
       DelayUnit::Meas => {
-        ((sample_rate as i32 * 60 * beats_per_measure as i32) as f32 / beat_tempo / self.frequency)
-          as usize
+        (sample_rate as i32 * 60 * beats_per_measure as i32) as f32 / beat_tempo / self.frequency
       }
-      DelayUnit::Second => (sample_rate as f32 / self.frequency) as usize,
+      DelayUnit::Second => sample_rate as f32 / self.frequency,
     };
+    // A negative or NaN length is a failed allocation in the C++, which
+    // casts it to `int32_t` and `malloc`s that times four; a huge one fails
+    // there too, where it saturated here and aborted on `vec!`.
+    if length.is_nan() || length < 0.0 {
+      return Err(PxtoneError::OutOfMemory);
+    }
+    self.buffer_size = length as usize;
 
     if self.buffer_size > 0 {
-      self.bufs[0] = vec![0i32; self.buffer_size];
-      self.bufs[1] = vec![0i32; self.buffer_size];
+      self.bufs[0] = zeroed(self.buffer_size)?;
+      self.bufs[1] = zeroed(self.buffer_size)?;
     }
+    Ok(())
   }
 
   /// Applies the delay to a block of group samples, advancing the ring buffer by

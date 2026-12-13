@@ -127,19 +127,23 @@ impl EventList {
   }
 
   /// Returns the tick position of the last event, including note durations.
+  ///
+  /// Never below 0, as the C++'s `get_Max_Clock` starts from 0: events before
+  /// the start (the deltas are signed) do not make the song shorter than
+  /// nothing, where a negative result cast to `u32` made it billions of
+  /// ticks long.
   pub fn get_max_tick(&self) -> i32 {
     self
       .events
       .iter()
       .map(|e| {
         if event_kind_is_tail(e.kind) {
-          e.tick + e.value
+          e.tick.wrapping_add(e.value)
         } else {
           e.tick
         }
       })
-      .max()
-      .unwrap_or(0)
+      .fold(0, i32::max)
   }
 
   // Reads a v5-format event list (equivalent to Linear_Start / Linear_Add / Linear_End)
@@ -160,7 +164,7 @@ impl EventList {
       let unit_index = r.read_u8()?;
       let kind = r.read_u8()?;
       let value = r.read_var_i32()?;
-      absolute += tick_delta;
+      absolute = absolute.wrapping_add(tick_delta);
       self.events.push(EventRecord {
         kind,
         unit_index,
@@ -188,7 +192,7 @@ impl EventList {
   ) -> Result<(), PxtoneError> {
     let _size = r.read_i32()?;
     let unit_index = r.read_u16()?;
-    let event_kind = r.read_u16()? as u8;
+    let event_kind = r.read_u16()?;
     let data_count = r.read_u16()?;
     let rrr = r.read_u16()?;
     let event_count = r.read_u32()?;
@@ -196,9 +200,12 @@ impl EventList {
     if data_count != 2 {
       return Err(PxtoneError::UnknownFormat);
     }
+    // Checked before narrowing, as the C++ checks the `uint16_t`: 0x0101 is
+    // not ON.
     if (event_kind as usize) >= EVENT_KIND_COUNT {
       return Err(PxtoneError::UnknownFormat);
     }
+    let event_kind = event_kind as u8;
     if check_rrr && rrr != 0 {
       return Err(PxtoneError::UnknownFormat);
     }
@@ -213,7 +220,7 @@ impl EventList {
     for _ in 0..event_count {
       let tick_delta = r.read_var_i32()?;
       let value = r.read_var_i32()?;
-      absolute += tick_delta;
+      absolute = absolute.wrapping_add(tick_delta);
       let tick = absolute;
 
       if let Some(prev) = block.last() {
