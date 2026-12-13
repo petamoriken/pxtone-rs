@@ -1054,7 +1054,7 @@ impl PxtoneService {
     // through the full path, so subtract 1).
     let end_safe = self
       .moo_sample_end
-      .saturating_sub(self.moo_sample_count + 1);
+      .saturating_sub(self.moo_sample_count.saturating_add(1));
 
     // Samples until a fade-out returns false (N decrements succeed before the
     // (N+1)th call returns false at fade_count == 0).
@@ -1176,7 +1176,9 @@ impl PxtoneService {
     );
 
     // ---- 5. Increment ----
-    self.moo_sample_count += 1;
+    // Saturating: a start of `u32::MAX`, which the wasm API passes straight
+    // through, wrapped to 0 and played the whole song instead of nothing.
+    self.moo_sample_count = self.moo_sample_count.saturating_add(1);
     self.moo_time_pan_index = (time_pan_idx + 1) & (BUFSIZE_TIMEPAN - 1);
 
     // ---- 6. Fade processing ----

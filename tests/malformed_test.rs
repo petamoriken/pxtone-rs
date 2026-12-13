@@ -689,3 +689,28 @@ fn resumes_a_note_where_playback_starts() {
     "resumed at {resumed}"
   );
 }
+
+/// A start past the end renders nothing. At `u32::MAX` the sample count
+/// wrapped to 0 after the first sample and played the whole song.
+#[test]
+fn renders_nothing_from_a_start_past_the_end() {
+  let data = Song::new()
+    .master(480, 4, 120.0)
+    .units(1)
+    .chunk(b"matePTV ", &ptv(&[PtvVoice::wave(SQUARE)]))
+    .events(&[(0, 0, 1, 480)])
+    .end();
+  for start in [u32::MAX - 1, u32::MAX] {
+    let mut svc = service();
+    svc.read(data.clone()).unwrap();
+    svc.tones_ready().unwrap();
+    svc
+      .moo_preparation(VomitPreparation {
+        start_pos: pxtone::StartPos::Sample(start),
+        ..Default::default()
+      })
+      .unwrap();
+    let mut buf = vec![0u8; 100_000 * 4];
+    assert!(svc.moo(&mut buf) <= 4, "from {start}");
+  }
+}
