@@ -2,6 +2,7 @@ use crate::event::{
   EVENT_DEFAULT_GROUP_NO, EVENT_DEFAULT_KEY, EVENT_DEFAULT_TUNING, EVENT_DEFAULT_VELOCITY,
   EVENT_DEFAULT_VOLUME,
 };
+use crate::mix::MixPlanes;
 use crate::pulse::frequency::FrequencyTable;
 use crate::woice::{BUFSIZE_TIMEPAN, VOICE_FLAG_SMOOTH, VOICE_FLAG_WAVELOOP, VoiceInstance};
 use alloc::vec::Vec;
@@ -10,12 +11,28 @@ pub const MAX_CHANNEL: usize = 2;
 pub const MAX_UNIT_CONTROL_VOICE: usize = 2;
 pub(crate) const MAX_GROUP_COUNT: usize = 7;
 
-/// One group's mixer accumulator over the samples of a block: `[channel][sample]`.
+/// What a block of samples shares across every unit. Set up once per block by
+/// the service.
+pub(crate) struct ToneContext<'a> {
+  /// Whether units whose `played` flag is off render silence.
+  pub(crate) mute_by_unit: bool,
+  /// Output channels, 1 or 2.
+  pub(crate) channels: usize,
+  /// Pan-delay ring slot of the block's first sample.
+  pub(crate) time_pan_index: usize,
+  /// Samples a smoothed voice fades out over at the end of its life.
+  pub(crate) smooth_samples: u32,
+  pub(crate) frequency: &'a FrequencyTable,
+  /// 44100 over the output rate: the wave tables are all at 44100 Hz.
+  pub(crate) sample_stride: f32,
+}
+
+/// The envelope position of a voice a note started on the sample being
+/// rendered. See [`Unit::tone_note_on_settle`].
 ///
-/// The samples of a plane are contiguous, so a unit, an effect and the output
-/// sum each walk one straight through instead of striding over the groups they
-/// do not touch.
-pub(crate) type MixPlanes<'a> = [&'a mut [i32]; MAX_CHANNEL];
+/// Past the end of any envelope, so that the attack step leaves the voice as
+/// it is: its envelope and position stay where the note put them.
+pub(crate) const ENVELOPE_POS_HELD: u32 = u32::MAX;
 
 /// Adds `ring`, read from slot `from` onwards and wrapping once, into `dst`.
 ///
@@ -80,7 +97,6 @@ pub(crate) struct ToneParams {
   voice_flags: [u32; MAX_UNIT_CONTROL_VOICE],
   /// Whether this unit renders silence because it is muted.
   muted: bool,
-  pub(crate) group_index: usize,
   /// Pan delay per channel, already reduced modulo the ring. The C++ lets the
   /// delay run past the ring for sample rates below 44100, where reading it
   /// back lands on the current turn; taking the remainder up front says so.
@@ -130,6 +146,8 @@ pub struct Unit {
   pub(crate) group_index: usize,
   pub(crate) tuning: f32,
 
+  /// The instrument the unit plays, an index into the service's woices.
+  pub(crate) woice_index: usize,
   // Voice references (one per instance)
   pub(crate) voice_count: usize,
   pub(crate) voice_flags: [u32; MAX_UNIT_CONTROL_VOICE],
@@ -158,6 +176,7 @@ impl Default for Unit {
       velocity: EVENT_DEFAULT_VELOCITY as i32,
       group_index: EVENT_DEFAULT_GROUP_NO,
       tuning: EVENT_DEFAULT_TUNING,
+      woice_index: 0,
       voice_count: 0,
       voice_flags: [0; MAX_UNIT_CONTROL_VOICE],
       tones: Default::default(),
@@ -217,19 +236,8 @@ impl Unit {
   /// `true` once the pan-delay buffers contain nothing but zeros, i.e. the unit
   /// can no longer contribute to the mix.
   #[inline]
-  pub(crate) fn is_flushed(&self) -> bool {
+  fn is_flushed(&self) -> bool {
     self.quiet_run >= BUFSIZE_TIMEPAN as u32
-  }
-
-  /// Writes one silent frame into the pan-delay buffers, stopping once they are
-  /// fully drained.
-  #[inline]
-  pub(crate) fn tone_silence(&mut self, time_pan_index: usize) {
-    if self.quiet_run < BUFSIZE_TIMEPAN as u32 {
-      self.pan_delay_buffers[0][time_pan_index] = 0;
-      self.pan_delay_buffers[1][time_pan_index] = 0;
-      self.quiet_run += 1;
-    }
   }
 
   pub(crate) fn tone_reset_and_2prm(
@@ -348,13 +356,21 @@ impl Unit {
     }
   }
 
-  #[inline(always)]
-  pub(crate) fn tone_envelope(&mut self, instances: &[VoiceInstance]) {
-    let voice_count = self.voice_count.min(MAX_UNIT_CONTROL_VOICE);
-    for (v, vi) in instances.iter().enumerate().take(voice_count) {
-      let vt = &mut self.tones[v];
-      if vt.life_count > 0 && vi.envelope_size > 0 {
-        Self::step_envelope(vt, vi);
+  /// Puts the envelope position of the voices a note started on the sample
+  /// just rendered back to the start of the envelope.
+  ///
+  /// The C++ steps every envelope before it dispatches a sample's events and
+  /// renders the sample without stepping them again, so a voice a note starts
+  /// sounds its first sample at the envelope's starting volume. Here the
+  /// render steps the envelopes, for that sample as for every other, which is
+  /// the same thing for every voice the events leave alone: they never read
+  /// the envelope, and only a note writes it. A voice a note starts is held
+  /// at [`ENVELOPE_POS_HELD`] instead, which the step leaves alone, and is put
+  /// back here.
+  pub(crate) fn tone_note_on_settle(&mut self) {
+    for t in &mut self.tones {
+      if t.envelope_pos == ENVELOPE_POS_HELD {
+        t.envelope_pos = 0;
       }
     }
   }
@@ -362,22 +378,20 @@ impl Unit {
   /// One live voice's contribution to one sample, on both channels, advancing
   /// its envelope and playback position by the sample.
   ///
-  /// `vt.life_count > 0` must already hold. Shared by the sample-major and the
-  /// voice-major block paths so the arithmetic the C++ pins down lives in one
-  /// place.
+  /// `vt.life_count > 0` must already hold. The arithmetic the C++ pins down
+  /// lives here and in [`Unit::step_advance`].
   #[inline(always)]
-  #[allow(clippy::too_many_arguments)]
-  fn voice_sample<const ENVELOPE: bool>(
+  fn voice_sample(
     vt: &mut VoiceTone,
     vi: &VoiceInstance,
     params: &ToneParams,
     v: usize,
-    channels: u8,
+    channels: usize,
     smooth_smp: u32,
     frequency: f32,
   ) -> [i32; MAX_CHANNEL] {
     let voice_flags = params.voice_flags[v];
-    if ENVELOPE && params.has_envelope[v] {
+    if params.has_envelope[v] {
       Self::step_envelope(vt, vi);
     }
     let [s0, s1] = vi.get_frame(vt.sample_pos as usize);
@@ -429,56 +443,6 @@ impl Unit {
     [w0, w1]
   }
 
-  /// Runs one sample for this unit: envelope, mixing into `pan_delay_buffers`,
-  /// and lifetime/position advance. All three stages share a single pass over
-  /// the voice layers, since the loop scaffolding costs more than the arithmetic.
-  ///
-  /// Both channels are handled in one voice iteration to expose data parallelism
-  /// to the auto-vectorizer (LLVM can SIMD-pack w0/w1 when simd128 is enabled).
-  ///
-  /// `ENVELOPE` selects whether the envelope stage runs here. The event path has
-  /// to update every unit's envelope before dispatching events, so it passes
-  /// `false` and calls [`Unit::tone_envelope`] up front instead.
-  ///
-  /// `frequency` is the unit's current playback rate, i.e. the result of
-  /// [`Unit::tone_increment_key`] fed through the frequency table.
-  #[inline(always)]
-  pub(crate) fn tone_sample<const ENVELOPE: bool>(
-    &mut self,
-    params: ToneParams,
-    channels: u8,
-    time_pan_index: usize,
-    smooth_smp: u32,
-    frequency: f32,
-    instances: &[VoiceInstance],
-  ) {
-    if params.muted {
-      if ENVELOPE {
-        self.tone_envelope(instances);
-      }
-      self.tone_increment_sample(params, frequency, instances);
-      self.tone_silence(time_pan_index);
-      return;
-    }
-    self.quiet_run = 0;
-
-    let mut buf0 = 0i32;
-    let mut buf1 = 0i32;
-
-    for (v, vi) in instances.iter().enumerate().take(params.voice_count) {
-      let vt = &mut self.tones[v];
-      if vt.life_count > 0 {
-        let [w0, w1] =
-          Self::voice_sample::<ENVELOPE>(vt, vi, &params, v, channels, smooth_smp, frequency);
-        buf0 += w0;
-        buf1 += w1;
-      }
-    }
-
-    self.pan_delay_buffers[0][time_pan_index] = buf0;
-    self.pan_delay_buffers[1][time_pan_index] = buf1;
-  }
-
   /// `voice_count` lives are still running. Matches [`Unit::is_sounding`] for a
   /// block that holds its voice state in locals.
   #[inline(always)]
@@ -495,7 +459,7 @@ impl Unit {
     }
   }
 
-  /// [`Unit::tone_silence`] against locals and a ring pointer.
+  /// Writes one silent frame into the ring, stopping once it is fully drained.
   #[inline(always)]
   fn silence_at(quiet_run: &mut u32, ring0: *mut i32, ring1: *mut i32, index: usize) {
     if *quiet_run < BUFSIZE_TIMEPAN as u32 {
@@ -504,8 +468,7 @@ impl Unit {
     }
   }
 
-  /// Muted sample: envelope, then playback advance, no wave. Voice order matches
-  /// [`Unit::tone_envelope`] followed by [`Unit::tone_increment_sample`].
+  /// Muted sample: envelope, then playback advance, no wave.
   #[inline(always)]
   fn advance_muted(
     tone0: &mut VoiceTone,
@@ -546,15 +509,14 @@ impl Unit {
     }
   }
 
-  /// One sounding sample, voice 0 then voice 1, summed the way [`Unit::tone_sample`]
-  /// sums them.
+  /// One sounding sample, voice 0 then voice 1, summed in that order.
   #[inline(always)]
   fn mix_voices(
     tone0: &mut VoiceTone,
     tone1: &mut VoiceTone,
     params: &ToneParams,
     instances: &[VoiceInstance],
-    channels: u8,
+    channels: usize,
     smooth_smp: u32,
     frequency: f32,
   ) -> [i32; 2] {
@@ -562,7 +524,7 @@ impl Unit {
     let mut buf1 = 0i32;
     let n = params.voice_count.min(instances.len());
     if n > 0 && tone0.life_count > 0 {
-      let [w0, w1] = Self::voice_sample::<true>(
+      let [w0, w1] = Self::voice_sample(
         tone0,
         &instances[0],
         params,
@@ -575,7 +537,7 @@ impl Unit {
       buf1 += w1;
     }
     if n > 1 && tone1.life_count > 0 {
-      let [w0, w1] = Self::voice_sample::<true>(
+      let [w0, w1] = Self::voice_sample(
         tone1,
         &instances[1],
         params,
@@ -590,29 +552,25 @@ impl Unit {
     [buf0, buf1]
   }
 
-  /// Renders one block of samples for this unit, accumulating into `mix`.
+  /// Renders one block of samples for this unit, accumulating into its group's
+  /// `planes`.
   ///
-  /// `mix[i]` is the group accumulator for the `i`-th sample of the block and
-  /// `time_pan_index` is the pan-delay ring slot of `mix[0]`. Keeping the sample
-  /// loop inside the unit lets the mixing parameters and the voice-layer state
-  /// stay in registers across the whole block.
+  /// Sample `i` of the planes is the block's `i`-th sample, which sits in ring
+  /// slot `ctx.time_pan_index + i`. Keeping the sample loop inside the unit lets
+  /// the mixing parameters and the voice-layer state stay in registers across
+  /// the whole block.
   ///
   /// Only valid when no event fires during the block: a unit that is idle at the
-  /// start then stays idle, so the whole block can be skipped for it.
-  #[allow(clippy::too_many_arguments)]
+  /// start then stays idle, so the whole block can be skipped for it. The
+  /// sample events fire on is a block of one, rendered after the dispatch.
   pub(crate) fn tone_block(
     &mut self,
     planes: &mut MixPlanes<'_>,
-    mute_by_unit: bool,
-    channels: u8,
-    channel_count: usize,
-    time_pan_index: usize,
-    smooth_smp: u32,
-    frequency: &FrequencyTable,
-    sample_stride: f32,
+    ctx: &ToneContext<'_>,
     instances: &[VoiceInstance],
   ) {
     let count = planes[0].len();
+    let time_pan_index = ctx.time_pan_index;
     if !self.is_sounding() && self.is_flushed() {
       // The C++ increments every unit's key on every sample, sounding or not,
       // so a portamento walks on through a rest and the key the next note
@@ -628,7 +586,7 @@ impl Unit {
       return;
     }
 
-    let params = self.tone_params(mute_by_unit, instances);
+    let params = self.tone_params(ctx, instances);
     // The key only moves while a portamento is in flight; otherwise it, and the
     // playback rate that comes out of the frequency table, are the same for
     // every sample in the block. `advance_key` is idempotent in that case, so
@@ -675,7 +633,7 @@ impl Unit {
             &mut portamento_pos,
             portamento_duration,
           );
-          freq = frequency.get2(key) * sample_stride;
+          freq = ctx.frequency.get2(key) * ctx.sample_stride;
           have_freq = true;
         }
         if Self::tones_live(params.voice_count, &tone0, &tone1) {
@@ -685,7 +643,13 @@ impl Unit {
           } else {
             quiet_run = 0;
             let [s0, s1] = Self::mix_voices(
-              &mut tone0, &mut tone1, &params, instances, channels, smooth_smp, freq,
+              &mut tone0,
+              &mut tone1,
+              &params,
+              instances,
+              ctx.channels,
+              ctx.smooth_samples,
+              freq,
             );
             Self::write_ring(ring0, ring1, time_pan_index, s0, s1);
           }
@@ -700,7 +664,7 @@ impl Unit {
       // every slot the run reads back. A muted unit writes silence too and can
       // report the same, and it costs nothing: those slots are all zero.
       if quiet_run < BUFSIZE_TIMEPAN as u32 {
-        for (ch, plane) in planes.iter_mut().enumerate().take(channel_count) {
+        for (ch, plane) in planes.iter_mut().enumerate().take(ctx.channels) {
           let from = time_pan_index + start + BUFSIZE_TIMEPAN - params.pan_delays[ch];
           add_ring(&mut plane[start..end], &self.pan_delay_buffers[ch], from);
         }
@@ -719,7 +683,7 @@ impl Unit {
 
   /// Reads the constants a block of samples shares. See [`ToneParams`].
   #[inline]
-  pub(crate) fn tone_params(&self, mute_by_unit: bool, instances: &[VoiceInstance]) -> ToneParams {
+  fn tone_params(&self, ctx: &ToneContext<'_>, instances: &[VoiceInstance]) -> ToneParams {
     let envelope_of = |v: usize| instances.get(v).is_some_and(|vi| vi.envelope_size > 0);
     let body_of = |v: usize| instances.get(v).map_or(0.0, |vi| vi.body_frames as f64);
     ToneParams {
@@ -738,31 +702,13 @@ impl Unit {
       ],
       voice_count: self.voice_count.min(MAX_UNIT_CONTROL_VOICE),
       voice_flags: self.voice_flags,
-      muted: mute_by_unit && !self.played,
-      group_index: self.group_index,
+      muted: ctx.mute_by_unit && !self.played,
       pan_delays: [
         self.pan_delays[0] as usize & (BUFSIZE_TIMEPAN - 1),
         self.pan_delays[1] as usize & (BUFSIZE_TIMEPAN - 1),
       ],
       has_envelope: [envelope_of(0), envelope_of(1)],
       bodies: [body_of(0), body_of(1)],
-    }
-  }
-
-  // Adds one sample of this unit's pan_delay_buffers into its group planes.
-  // Both channels are handled in one call so the caller only walks the unit list
-  // once. The block path drains a whole run at a time instead; see `tone_block`.
-  #[inline]
-  pub(crate) fn tone_supple(
-    &self,
-    params: ToneParams,
-    planes: &mut MixPlanes<'_>,
-    channels: usize,
-    time_pan_index: usize,
-  ) {
-    for (ch, plane) in planes.iter_mut().enumerate().take(channels) {
-      let idx = (time_pan_index + BUFSIZE_TIMEPAN - params.pan_delays[ch]) & (BUFSIZE_TIMEPAN - 1);
-      plane[0] += self.pan_delay_buffers[ch][idx];
     }
   }
 
@@ -801,7 +747,7 @@ impl Unit {
 
   // Applies portamento processing and returns the current key
   #[inline]
-  pub(crate) fn tone_increment_key(&mut self) -> i32 {
+  fn tone_increment_key(&mut self) -> i32 {
     let key = Self::advance_key(
       &mut self.key_start,
       &mut self.key_delta,
@@ -846,31 +792,6 @@ impl Unit {
         }
       } else {
         vt.life_count = 0;
-      }
-    }
-  }
-
-  // Advances the sample position of every live voice layer.
-  #[inline(always)]
-  pub(crate) fn tone_increment_sample(
-    &mut self,
-    params: ToneParams,
-    frequency: f32,
-    instances: &[VoiceInstance],
-  ) {
-    // Bounded by the instrument as well as the unit, as the mixing pass is.
-    for v in 0..params.voice_count.min(instances.len()) {
-      let voice_flags = params.voice_flags[v];
-      let vt = &mut self.tones[v];
-      if vt.life_count > 0 {
-        Self::step_advance(
-          vt,
-          params.has_envelope[v],
-          params.bodies[v],
-          voice_flags,
-          params.steps[v],
-          frequency,
-        );
       }
     }
   }

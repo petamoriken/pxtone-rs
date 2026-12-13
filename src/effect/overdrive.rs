@@ -1,6 +1,7 @@
 use crate::error::PxtoneError;
+use crate::mix::MixPlanes;
 use crate::reader::Reader;
-use crate::unit::{MAX_GROUP_COUNT, MixPlanes};
+use crate::unit::MAX_GROUP_COUNT;
 
 const CUT_MIN: f32 = 0.0;
 const CUT_MAX: f32 = 100.0;
@@ -29,10 +30,6 @@ impl Default for OverDrive {
 }
 
 impl OverDrive {
-  pub(crate) fn new() -> Self {
-    Self::default()
-  }
-
   pub(crate) fn tone_ready(&mut self) {
     self.cut_16bit_top = (32767.0 * (100.0 - self.cut) / 100.0) as i32;
   }
@@ -59,7 +56,7 @@ impl OverDrive {
   }
 
   /// Reads a (20-byte) overdrive structure
-  pub(crate) fn read(&mut self, r: &mut Reader<'_>) -> Result<(), PxtoneError> {
+  pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, PxtoneError> {
     let _size = r.read_u32()?;
     let xxx = r.read_u16()?;
     let group = r.read_u16()? as usize;
@@ -83,9 +80,11 @@ impl OverDrive {
       return Err(PxtoneError::UnknownFormat);
     }
 
-    self.cut = cut;
-    self.amp = amp;
-    self.group = group;
-    Ok(())
+    Ok(Self {
+      cut,
+      amp,
+      group,
+      ..Self::default()
+    })
   }
 }

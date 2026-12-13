@@ -147,18 +147,14 @@ impl Noise {
       return Err(PxtoneError::InvalidCode);
     }
 
-    let mut ver_buf = [0u8; 4];
-    r.read_exact(&mut ver_buf)?;
-    let ver = u32::from_le_bytes(ver_buf);
+    let ver = r.read_u32()?;
     if ver > VER {
       return Err(PxtoneError::NewFormat);
     }
 
     self.frame_count_44k = r.read_var_u32()?;
 
-    let mut unit_num_byte = [0u8; 1];
-    r.read_exact(&mut unit_num_byte)?;
-    let unit_count = unit_num_byte[0] as usize;
+    let unit_count = r.read_u8()? as usize;
     if unit_count > MAX_UNIT_COUNT {
       return Err(PxtoneError::UnknownFormat);
     }
@@ -187,9 +183,7 @@ impl Noise {
         }
       }
       if flags & FLAG_PAN != 0 {
-        let mut b = [0u8; 1];
-        r.read_exact(&mut b)?;
-        unit.pan = b[0] as i8;
+        unit.pan = r.read_i8()?;
       }
       if flags & FLAG_OSC_MAIN != 0 {
         read_oscillator(r, &mut unit.main)?;
@@ -213,15 +207,12 @@ fn fix_osc(osc: &mut NoiseOscillator) {
   osc.offset = osc.offset.clamp(0.0, LIMIT_OSC_OFFSET);
 }
 
+/// Reads an oscillator. The frequency, volume and offset are stored in tenths.
 fn read_oscillator(r: &mut Reader<'_>, osc: &mut NoiseOscillator) -> Result<(), PxtoneError> {
-  let type_val = r.read_var_i32()?;
-  osc.wave_type = WaveType::try_from(type_val).map_err(|_| PxtoneError::UnknownFormat)?;
+  osc.wave_type = WaveType::try_from(r.read_var_i32()?).map_err(|_| PxtoneError::UnknownFormat)?;
   osc.reversed = r.read_var_u32()? != 0;
-  let freq = r.read_var_u32()?;
-  osc.frequency = freq as f32 / 10.0;
-  let volume = r.read_var_u32()?;
-  osc.volume = volume as f32 / 10.0;
-  let offset = r.read_var_u32()?;
-  osc.offset = offset as f32 / 10.0;
+  osc.frequency = r.read_var_u32()? as f32 / 10.0;
+  osc.volume = r.read_var_u32()? as f32 / 10.0;
+  osc.offset = r.read_var_u32()? as f32 / 10.0;
   Ok(())
 }

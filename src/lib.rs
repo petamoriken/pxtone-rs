@@ -18,6 +18,7 @@ pub mod unit;
 
 pub(crate) mod buffer;
 pub(crate) mod effect;
+pub(crate) mod mix;
 pub(crate) mod pulse;
 pub(crate) mod reader;
 pub(crate) mod woice;

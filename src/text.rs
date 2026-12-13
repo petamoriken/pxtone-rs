@@ -28,8 +28,7 @@ impl Text {
   }
 
   pub(crate) fn set_name_raw(&mut self, raw: &[u8]) {
-    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    self.name = Some(raw[..end].to_vec());
+    self.name = Some(until_nul(raw).to_vec());
   }
 
   /// Returns the song title as raw Shift-JIS bytes, or `None` if not set.
@@ -51,6 +50,11 @@ fn read_raw(r: &mut Reader<'_>) -> Result<Vec<u8>, PxtoneError> {
   // Borrowed from the file before copying, so that a size the file does not
   // have behind it fails as truncated instead of allocating it first.
   let raw = r.take(size as usize)?;
+  Ok(until_nul(raw).to_vec())
+}
+
+/// A string the file pads with NULs, up to the first of them.
+pub(crate) fn until_nul(raw: &[u8]) -> &[u8] {
   let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-  Ok(raw[..end].to_vec())
+  &raw[..end]
 }

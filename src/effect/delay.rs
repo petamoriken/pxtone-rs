@@ -1,7 +1,8 @@
 use crate::buffer::zeroed;
 use crate::error::PxtoneError;
+use crate::mix::MixPlanes;
 use crate::reader::Reader;
-use crate::unit::{MAX_GROUP_COUNT, MixPlanes};
+use crate::unit::MAX_GROUP_COUNT;
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -55,10 +56,6 @@ impl Default for Delay {
 }
 
 impl Delay {
-  pub(crate) fn new() -> Self {
-    Self::default()
-  }
-
   /// Prepares before playback: allocates the delay buffer
   pub(crate) fn tone_ready(
     &mut self,
@@ -157,16 +154,20 @@ impl Delay {
   }
 
   /// Reads a (12-byte) delay structure
-  pub(crate) fn read(&mut self, r: &mut Reader<'_>) -> Result<(), PxtoneError> {
+  pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, PxtoneError> {
     let _size = r.read_i32()?;
     let unit = r.read_u16()?;
     let group = r.read_u16()? as usize;
     let rate = r.read_f32()?;
-    self.unit = DelayUnit::try_from(unit).map_err(|_| PxtoneError::UnknownFormat)?;
-    self.frequency = r.read_f32()?;
-    self.rate = rate;
-    // pxtnDelay::Read falls back to group 0 when the stored group is out of range
-    self.group = if group < MAX_GROUP_COUNT { group } else { 0 };
-    Ok(())
+    let unit = DelayUnit::try_from(unit).map_err(|_| PxtoneError::UnknownFormat)?;
+    let frequency = r.read_f32()?;
+    Ok(Self {
+      unit,
+      rate,
+      frequency,
+      // pxtnDelay::Read falls back to group 0 when the stored group is out of range
+      group: if group < MAX_GROUP_COUNT { group } else { 0 },
+      ..Self::default()
+    })
   }
 }

@@ -1,45 +1,31 @@
 // Oscillator (pxtnPulse_Oscillator)
-// Generates samples one at a time from a waveform table
+// Generates samples one at a time from a waveform's points.
 
-use alloc::vec::Vec;
-
-#[derive(Clone, Debug)]
-pub(crate) struct Point {
-  pub(crate) x: i32,
-  pub(crate) y: i32,
-}
-
-pub(crate) struct Oscillator {
+/// A waveform, read one sample at a time.
+///
+/// The points are `(x, y)`: in coordinate mode a position in `0..resolution`
+/// and an amplitude in `-128..=127`, in overtone mode a harmonic number and
+/// its amplitude.
+pub(crate) struct Oscillator<'a> {
+  points: &'a [(i32, i32)],
   volume: u32,
   sample_count: u32,
-  point_count: usize,
-  point_reso: u32,
-  points: Vec<Point>,
+  resolution: u32,
 }
 
-impl Oscillator {
-  pub(crate) fn new() -> Self {
-    Self {
-      volume: 0,
-      sample_count: 0,
-      point_count: 0,
-      point_reso: 0,
-      points: Vec::new(),
-    }
-  }
-
-  pub(crate) fn ready_get_sample(
-    &mut self,
-    points: Vec<Point>,
+impl<'a> Oscillator<'a> {
+  pub(crate) fn new(
+    points: &'a [(i32, i32)],
     volume: u32,
     sample_count: u32,
-    point_reso: u32,
-  ) {
-    self.point_count = points.len();
-    self.points = points;
-    self.volume = volume;
-    self.sample_count = sample_count;
-    self.point_reso = point_reso;
+    resolution: u32,
+  ) -> Self {
+    Self {
+      points,
+      volume,
+      sample_count,
+      resolution,
+    }
   }
 
   /// Gets one sample via overtone synthesis.
@@ -49,9 +35,9 @@ impl Oscillator {
   pub(crate) fn get_one_sample_overtone(&self, index: u32) -> f64 {
     use core::f64::consts::PI;
     let mut work = 0.0f64;
-    for p in &self.points {
-      let sss = 2.0 * PI * p.x as f64 * index as f64 / self.sample_count as f64;
-      work += lite_math::sin(sss) * p.y as f64 / p.x as f64 / 128.0;
+    for &(x, y) in self.points {
+      let sss = 2.0 * PI * x as f64 * index as f64 / self.sample_count as f64;
+      work += lite_math::sin(sss) * y as f64 / x as f64 / 128.0;
     }
     work * self.volume as f64 / 128.0
   }
@@ -62,38 +48,29 @@ impl Oscillator {
   /// one there; the editor never writes such a wave, but a voice whose data
   /// flags leave the wave out gets one.
   pub(crate) fn get_one_sample_coordinate(&self, index: u32) -> f64 {
-    if self.points.is_empty() {
+    let points = self.points;
+    let Some(&first) = points.first() else {
       return 0.0;
-    }
-    let i = self.point_reso * index / self.sample_count;
+    };
+    let i = self.resolution * index / self.sample_count;
 
-    // Find the two surrounding points
-    let c = self
-      .points
+    // The two points either side: past the last one, the wave wraps to the
+    // first; before the first one, it holds.
+    let c = points
       .iter()
-      .position(|p| p.x > i as i32)
-      .unwrap_or(self.point_count);
-
-    let (x1, y1, x2, y2) = if c == self.point_count {
-      // End of list
-      let last = &self.points[c - 1];
-      let first = &self.points[0];
-      (last.x, last.y, self.point_reso as i32, first.y)
+      .position(|&(x, _)| x > i as i32)
+      .unwrap_or(points.len());
+    let ((x1, y1), (x2, y2)) = if c == points.len() {
+      (points[c - 1], (self.resolution as i32, first.1))
     } else if c > 0 {
-      let prev = &self.points[c - 1];
-      let cur = &self.points[c];
-      (prev.x, prev.y, cur.x, cur.y)
+      (points[c - 1], points[c])
     } else {
-      let p0 = &self.points[0];
-      (p0.x, p0.y, p0.x, p0.y)
+      (first, first)
     };
 
-    let w = x2 - x1;
     let ii = i as i32 - x1;
-    let h = y2 - y1;
-
     let work = if ii != 0 {
-      y1 as f64 + h as f64 * ii as f64 / w as f64
+      y1 as f64 + (y2 - y1) as f64 * ii as f64 / (x2 - x1) as f64
     } else {
       y1 as f64
     };
