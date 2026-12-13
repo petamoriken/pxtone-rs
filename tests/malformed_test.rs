@@ -174,3 +174,97 @@ fn rejects_pcm_it_cannot_convert() {
     }
   }
 }
+
+/// One PTV voice: an optional coordinate wave and an optional envelope.
+struct PtvVoice {
+  wave: Option<Vec<(u8, i8)>>,
+  /// `(fps, head points, head count as stored)`.
+  envelope: Option<(u32, Vec<(i32, i32)>, u32)>,
+}
+
+impl PtvVoice {
+  fn wave(points: &[(u8, i8)]) -> Self {
+    Self {
+      wave: Some(points.to_vec()),
+      envelope: None,
+    }
+  }
+
+  fn envelope(mut self, fps: u32, head: &[(i32, i32)]) -> Self {
+    self.envelope = Some((fps, head.to_vec(), head.len() as u32));
+    self
+  }
+}
+
+/// A `matePTV ` chunk holding `voices`.
+fn ptv(voices: &[PtvVoice]) -> Vec<u8> {
+  let mut ptv = b"PTVOICE-".to_vec();
+  ptv.extend_from_slice(&20060111i32.to_le_bytes());
+  ptv.extend_from_slice(&0i32.to_le_bytes()); // total
+  var_int(&mut ptv, 0x4500); // x3x basic key
+  var_int(&mut ptv, 0);
+  var_int(&mut ptv, 0);
+  var_int(&mut ptv, voices.len() as i32);
+  for voice in voices {
+    var_int(&mut ptv, 0x4500); // basic key
+    var_int(&mut ptv, 128); // volume
+    var_int(&mut ptv, 64); // pan
+    var_int(&mut ptv, 1.0f32.to_bits() as i32); // tuning
+    var_int(&mut ptv, 0x2); // voice flags: smooth
+    let flags = voice.wave.is_some() as i32 | (voice.envelope.is_some() as i32) << 1;
+    var_int(&mut ptv, flags);
+    if let Some(points) = &voice.wave {
+      var_int(&mut ptv, 0); // coordinate
+      var_int(&mut ptv, points.len() as i32);
+      var_int(&mut ptv, 256); // resolution
+      for &(x, y) in points {
+        ptv.push(x);
+        ptv.push(y as u8);
+      }
+    }
+    if let Some((fps, head, head_count)) = &voice.envelope {
+      var_int(&mut ptv, *fps as i32);
+      var_int(&mut ptv, *head_count as i32);
+      var_int(&mut ptv, 0); // body
+      var_int(&mut ptv, 1); // tail
+      for &(x, y) in head.iter().chain(&[(10, 0)]) {
+        var_int(&mut ptv, x);
+        var_int(&mut ptv, y);
+      }
+    }
+  }
+  let mut body = Vec::new();
+  body.extend_from_slice(&0u16.to_le_bytes()); // x3x unit
+  body.extend_from_slice(&0u16.to_le_bytes()); // rrr
+  body.extend_from_slice(&1.0f32.to_le_bytes()); // x3x tuning
+  body.extend_from_slice(&(ptv.len() as i32).to_le_bytes());
+  body.extend_from_slice(&ptv);
+  body
+}
+
+fn song_with_ptv(voices: &[PtvVoice]) -> Vec<u8> {
+  Song::new()
+    .master(480, 4, 120.0)
+    .units(1)
+    .chunk(b"matePTV ", &ptv(voices))
+    .events(&[(0, 0, 1, 480)])
+    .end()
+}
+
+const SQUARE: &[(u8, i8)] = &[(0, 64), (128, -64)];
+
+/// A coordinate wave of no points, or a voice whose data flags leave the wave
+/// out, indexed the point before the first.
+#[test]
+fn plays_a_ptv_voice_without_a_wave_as_silence() {
+  for voice in [
+    PtvVoice::wave(&[]),
+    PtvVoice {
+      wave: None,
+      envelope: None,
+    },
+  ] {
+    let samples = play(song_with_ptv(&[voice]), 4096).unwrap();
+    assert!(samples.iter().all(|&b| b == 0));
+  }
+}

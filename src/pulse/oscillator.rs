@@ -57,7 +57,14 @@ impl Oscillator {
   }
 
   /// Gets one sample via coordinate interpolation. In `f64`, as the C++ is.
+  ///
+  /// A wave of no points is silent. The C++ reads the point before the first
+  /// one there; the editor never writes such a wave, but a voice whose data
+  /// flags leave the wave out gets one.
   pub(crate) fn get_one_sample_coordinate(&self, index: u32) -> f64 {
+    if self.points.is_empty() {
+      return 0.0;
+    }
     let i = self.point_reso * index / self.sample_count;
 
     // Find the two surrounding points
