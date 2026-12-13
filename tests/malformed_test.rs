@@ -253,6 +253,19 @@ fn song_with_ptv(voices: &[PtvVoice]) -> Vec<u8> {
 
 const SQUARE: &[(u8, i8)] = &[(0, 64), (128, -64)];
 
+/// A unit keeps a tone for two voices of an instrument; a third indexed past
+/// them in `moo_preparation`.
+#[test]
+fn rejects_a_ptv_of_more_voices_than_a_unit_plays() {
+  let voices = || (0..3).map(|_| PtvVoice::wave(SQUARE));
+  assert!(play(song_with_ptv(&voices().take(2).collect::<Vec<_>>()), 64).is_ok());
+  assert!(
+    service()
+      .read(song_with_ptv(&voices().collect::<Vec<_>>()))
+      .is_err()
+  );
+}
+
 /// A coordinate wave of no points, or a voice whose data flags leave the wave
 /// out, indexed the point before the first.
 #[test]

@@ -6,6 +6,7 @@ use crate::pulse::noise_builder::build_noise;
 use crate::pulse::oscillator::{Oscillator, Point};
 use crate::pulse::pcm::Pcm;
 use crate::reader::Reader;
+use crate::unit::MAX_UNIT_CONTROL_VOICE;
 use alloc::{string::String, vec, vec::Vec};
 use tinyvec::TinyVec;
 
@@ -384,6 +385,12 @@ impl Woice {
       return Err(PxtoneError::UnknownFormat);
     }
     let voice_count = r.read_var_u32()?;
+    // A unit sounds at most this many voices of an instrument and keeps a
+    // tone for each; the C++ reads any count and plays a third voice past
+    // the end of its array.
+    if voice_count as usize > MAX_UNIT_CONTROL_VOICE {
+      return Err(PxtoneError::UnknownFormat);
+    }
 
     self.x3x_basic_key = x3x_basic_key;
     self.voices.clear();
