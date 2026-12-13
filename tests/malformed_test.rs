@@ -298,3 +298,16 @@ fn rejects_an_envelope_it_cannot_scale() {
   wrapped.envelope.as_mut().unwrap().2 = u32::MAX;
   assert!(service().read(song_with_ptv(&[wrapped])).is_err());
 }
+
+/// A text chunk whose stated size the file does not have behind it. The size
+/// was allocated before the read found the file short: 2 GiB on wasm, where
+/// that fails and traps.
+#[test]
+fn rejects_text_longer_than_the_file() {
+  let mut data = Song::new().master(480, 4, 120.0).units(1).end();
+  data.truncate(data.len() - 12); // drop the end chunk
+  data.extend_from_slice(b"textNAME");
+  data.extend_from_slice(&0x7fff_ffffi32.to_le_bytes());
+  data.extend_from_slice(b"short");
+  assert!(service().read(data).is_err());
+}

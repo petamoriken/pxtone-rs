@@ -1,6 +1,6 @@
 use crate::error::PxtoneError;
 use crate::reader::Reader;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 /// Song title and comment text loaded from the file.
 ///
@@ -48,9 +48,9 @@ fn read_raw(r: &mut Reader<'_>) -> Result<Vec<u8>, PxtoneError> {
   if size < 0 {
     return Err(PxtoneError::BrokenFile);
   }
-  let size = size as usize;
-  let mut buf = vec![0u8; size];
-  r.read_exact(&mut buf)?;
-  let end = buf.iter().position(|&b| b == 0).unwrap_or(size);
-  Ok(buf[..end].to_vec())
+  // Borrowed from the file before copying, so that a size the file does not
+  // have behind it fails as truncated instead of allocating it first.
+  let raw = r.take(size as usize)?;
+  let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+  Ok(raw[..end].to_vec())
 }
