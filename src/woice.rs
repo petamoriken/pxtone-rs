@@ -539,16 +539,23 @@ impl Woice {
 
         inst.envelope = zeroed(inst.envelope_size as usize)?;
 
-        // Convert points to sample_rate scale
-        let pts: Vec<(i32, i32)> = env.points[..env.head_count as usize]
-          .iter()
-          .enumerate()
-          .filter(|&(e, p)| e == 0 || p.0 != 0 || p.1 != 0)
-          .scan(0i32, |offset, (_, p)| {
-            *offset += (p.0 as f64 * sample_rate as f64 / env.fps as f64) as i32;
-            Some((*offset, p.1))
-          })
-          .collect();
+        // Convert points to sample_rate scale, the way the C++ does: a (0, 0)
+        // point after the first is skipped, but the kept ones stay at their
+        // own index and only the first `kept` are read. Skipping one in the
+        // middle leaves a zeroed hole among them and drops the last point,
+        // which packing them together did not.
+        let head = &env.points[..env.head_count as usize];
+        let mut pts = vec![(0i32, 0i32); head.len()];
+        let mut offset = 0i32;
+        let mut kept = 0;
+        for (e, &(x, y)) in head.iter().enumerate() {
+          if e == 0 || x != 0 || y != 0 {
+            offset += (x as f64 * sample_rate as f64 / env.fps as f64) as i32;
+            pts[e] = (offset, y);
+            kept += 1;
+          }
+        }
+        let pts = &pts[..kept];
 
         // Fill the envelope table with linear interpolation
         let mut e = 0usize;

@@ -212,7 +212,7 @@ fn ptv(voices: &[PtvVoice]) -> Vec<u8> {
     var_int(&mut ptv, 128); // volume
     var_int(&mut ptv, 64); // pan
     var_int(&mut ptv, 1.0f32.to_bits() as i32); // tuning
-    var_int(&mut ptv, 0x2); // voice flags: smooth
+    var_int(&mut ptv, 0x3); // voice flags: wave loop, smooth
     let flags = voice.wave.is_some() as i32 | (voice.envelope.is_some() as i32) << 1;
     var_int(&mut ptv, flags);
     if let Some(points) = &voice.wave {
@@ -516,4 +516,19 @@ fn takes_velocity_and_pan_as_signed() {
   let positive = render(&[(0, 0, VELOCITY, 1)]);
   assert!(positive.iter().any(|&b| b != 0));
   assert!(render(&[(0, 0, VELOCITY, -1)]) == negate(positive));
+}
+
+/// The C++ skips a (0, 0) envelope point after the first but keeps the others
+/// at their own index and reads only as many as it kept, so one in the middle
+/// leaves a zero point among them and drops the last. With 10 ms to 50 and
+/// then a hole, the envelope falls to 0 after the first point and stays there.
+#[test]
+fn leaves_a_hole_where_an_envelope_skips_a_point() {
+  let render = |head: &[(i32, i32)]| {
+    let voice = PtvVoice::wave(SQUARE).envelope(1000, head);
+    play(song_with_ptv(&[voice]), 20_000).unwrap()
+  };
+  let held = |samples: &[u8]| samples[1000 * 4..].iter().any(|&b| b != 0);
+  assert!(held(&render(&[(10, 50), (10, 100)])));
+  assert!(!held(&render(&[(10, 50), (0, 0), (10, 100)])));
 }
