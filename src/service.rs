@@ -314,6 +314,10 @@ pub struct PxtoneService {
   moo_sample_end: u32,
   moo_sample_repeat: u32,
   moo_sample_start: u32,
+  /// Whether the next events dispatched are the catch-up to a start position
+  /// past the beginning. Only those resume a note part way through; see
+  /// [`PxtoneService::process_event`].
+  moo_seeking: bool,
   moo_sample_smooth: u32,
   moo_output_clip: i32,
   moo_ticks_per_beat: u16,
@@ -363,6 +367,7 @@ impl PxtoneService {
       moo_sample_end: 0,
       moo_sample_repeat: 0,
       moo_sample_start: 0,
+      moo_seeking: false,
       moo_sample_smooth: 0,
       moo_output_clip: MAX_OUTPUT_AMPLITUDE,
       moo_ticks_per_beat: 0,
@@ -897,6 +902,7 @@ impl PxtoneService {
     self.tones_clear();
     self.moo_event_index = 0;
     self.moo_init_unit_tone();
+    self.moo_seeking = self.moo_sample_start > 0;
     self.playback_ended = false;
     Ok(())
   }
@@ -1117,6 +1123,7 @@ impl PxtoneService {
 
       self.process_event(&ev, u, tick, sample_end, samples_per_tick);
     }
+    self.moo_seeking = false;
 
     // ---- 3. Mix + advance → group accumulation ----
     {
@@ -1388,7 +1395,14 @@ impl PxtoneService {
 
         // Pre-compute values needed for mid-note seek sample_pos correction.
         // elapsed > 0 means we started playback after this note's ON tick.
-        let elapsed = tick - ev.tick;
+        //
+        // Only for the seek itself, which is ours: the C++ starts every note
+        // from the top of its wave, and so do we otherwise. Past a loop wrap,
+        // the notes still sounding at the repeat point are dispatched with
+        // their ON tick behind, and so is a note whose tick a long sample
+        // skips over; resuming those part way silenced a one-shot voice that
+        // the C++ plays again from the start.
+        let elapsed = if self.moo_seeking { tick - ev.tick } else { 0 };
         let unit_key = self.units[u].key;
         let unit_tuning = self.units[u].tuning;
         let unit_freq = self.frequency.get2(unit_key) * self.moo_sample_stride;

@@ -611,3 +611,81 @@ fn checks_x4x_kinds_at_their_full_width() {
   assert!(read(0x100 | TICKS_PER_BEAT, ON).is_err());
   assert!(read(TICKS_PER_BEAT, 0x100 | ON).is_err());
 }
+
+/// Past a loop wrap, a note still sounding at the repeat point starts again
+/// from the top of its wave, as in the C++. Resuming it part way, as a seek
+/// does, ran a one-shot voice off its end and silenced it.
+#[test]
+fn replays_a_held_note_from_the_top_after_a_loop() {
+  // A one-shot 16 bit mono square, 32 frames at 11025 Hz: 128 at 44100.
+  let wave: Vec<u8> = (0..32)
+    .flat_map(|i| if i % 8 < 4 { 8000i16 } else { -8000 }.to_le_bytes())
+    .collect();
+  let data = Song::new()
+    .master(480, 4, 120.0)
+    .units(1)
+    .chunk(b"matePCM ", &pcm(1, 16, 11025, &wave))
+    // From 20 ticks before the end of the first measure, for 200.
+    .events(&[(1900, 0, 1, 200)])
+    .end();
+  let mut svc = service();
+  svc.read(data).unwrap();
+  svc.tones_ready().unwrap();
+  svc
+    .moo_preparation(VomitPreparation {
+      flags: pxtone::VomitPrepFlags::LOOP,
+      measure_end: Some(2),
+      measure_repeat: Some(1),
+      ..Default::default()
+    })
+    .unwrap();
+  let measure = 4 * 22050;
+  let mut buf = vec![0u8; (2 * measure + 1000) * 4];
+  svc.moo(&mut buf);
+  let loud = |from: usize| buf[from * 4..(from + 128) * 4].iter().any(|&b| b != 0);
+  let start = (1900.0 * 44100.0 * 60.0 / 120.0 / 480.0) as usize;
+  assert!(loud(start + 2), "the first time round");
+  assert!(loud(2 * measure + 2), "after the wrap");
+}
+
+/// Starting part way into a note resumes its wave about where the song is,
+/// which the C++ does not (it starts the note over). This is the one place
+/// we depart from it on purpose, and the loop wrap above must not reach it.
+#[test]
+fn resumes_a_note_where_playback_starts() {
+  let wave: Vec<u8> = (0..4000).flat_map(|i: i16| (i * 8).to_le_bytes()).collect();
+  let data = || {
+    Song::new()
+      .master(480, 4, 120.0)
+      .units(1)
+      .chunk(b"matePCM ", &pcm(1, 16, 44100, &wave))
+      .events(&[(0, 0, 1, 480)])
+      .end()
+  };
+  let render = |start_pos| {
+    let mut svc = service();
+    svc.read(data()).unwrap();
+    svc.tones_ready().unwrap();
+    svc
+      .moo_preparation(VomitPreparation {
+        start_pos,
+        ..Default::default()
+      })
+      .unwrap();
+    let mut buf = vec![0u8; 3000 * 4];
+    svc.moo(&mut buf);
+    buf
+  };
+  let whole = render(pxtone::StartPos::Beginning);
+  let seeked = render(pxtone::StartPos::Sample(1000));
+  // The wave rises steadily, so where it resumes shows how far in it is.
+  // The seek works in whole ticks, about 46 samples here, so it lands within
+  // a tick of the song's position rather than on it; started over, it would
+  // be back near 0.
+  let at = |b: &[u8], i: usize| i16::from_le_bytes([b[i * 4], b[i * 4 + 1]]);
+  let resumed = at(&seeked, 0);
+  assert!(
+    at(&whole, 1000 - 46) <= resumed && resumed <= at(&whole, 1000),
+    "resumed at {resumed}"
+  );
+}
