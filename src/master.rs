@@ -164,7 +164,7 @@ impl Master {
       let status = r.read_var_u32()?;
       let tick_delta = r.read_var_i32()?;
       let volume = r.read_var_i32()?;
-      absolute += tick_delta;
+      absolute = absolute.wrapping_add(tick_delta);
       let tick = absolute;
 
       match status as u8 {

@@ -532,3 +532,20 @@ fn leaves_a_hole_where_an_envelope_skips_a_point() {
   assert!(held(&render(&[(10, 50), (10, 100)])));
   assert!(!held(&render(&[(10, 50), (0, 0), (10, 100)])));
 }
+
+const KEY: u8 = 2;
+
+/// Event deltas are signed. The C++ measures the song from 0 up to its last
+/// event, so an event before the start leaves it a measure long; cast to
+/// `u32`, a negative last tick made it two million measures.
+#[test]
+fn measures_a_song_of_events_before_the_start_from_zero() {
+  let data = Song::new()
+    .master(480, 4, 120.0)
+    .units(1)
+    .events(&[(-16, 0, KEY, 0x6000)])
+    .end();
+  let mut svc = service();
+  svc.read(data).unwrap();
+  assert_eq!(svc.master().measure_count(), 1);
+}
