@@ -171,11 +171,16 @@ function countTrailingBackslashes(wat: string, at: number): number {
   return count;
 }
 
-/** The addresses the code names, as `i32.const` operands. */
+/**
+ * The addresses the code names: `i32.const` operands, and the `offset=`
+ * immediates of loads and stores. LLVM folds a static table's address into
+ * the immediate when it indexes it (`f32.load offset=<table> (idx << 2)`), so
+ * a table read that way is never an `i32.const` at all.
+ */
 function codeAnchors(wat: string): Set<number> {
   const anchors = new Set<number>();
-  for (const match of wat.matchAll(/\(i32\.const (\d+)\)/g)) {
-    anchors.add(Number(match[1]));
+  for (const match of wat.matchAll(/\(i32\.const (\d+)\)|\boffset=(\d+)/g)) {
+    anchors.add(Number(match[1] ?? match[2]));
   }
   return anchors;
 }
