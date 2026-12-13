@@ -178,9 +178,9 @@ UPDATE_SNAPSHOTS=1 cargo test
 ```
 
 Unit tests live next to the code they cover, in `src/reader.rs`,
-`src/service.rs` and `src/pulse/frequency.rs`. Most of them exist to hold the
-port bit for bit against the C++, so an optimization that reorders arithmetic
-belongs there with a comparison against the previous implementation.
+`src/service/moo.rs` and `src/pulse/frequency.rs`. Most of them exist to hold
+the port bit for bit against the C++, so an optimization that reorders
+arithmetic belongs there with a comparison against the previous implementation.
 
 ## Design notes
 

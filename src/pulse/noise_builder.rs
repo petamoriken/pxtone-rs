@@ -589,54 +589,28 @@ pub(crate) fn build_noise(
 mod tests {
   use super::*;
   use crate::pulse::noise::{NoiseOscillator, NoisePoint, NoiseUnit, WAVETYPE_COUNT};
-  use crate::pulse::oscillator::{Oscillator, Point};
-  use alloc::vec;
+  use crate::pulse::oscillator::Oscillator;
 
   /// The tables as they were built at run time before they moved into `const`s:
   /// through `Oscillator`, with the target's own `lite_math::sin`.
   fn run_time_table(wave_type: WaveType) -> Vec<i16> {
-    let mut osci = Oscillator::new();
-    let overtone = |osci: &mut Oscillator, points: Vec<Point>| -> Vec<i16> {
-      osci.ready_get_sample(points, 128, SMP_COUNT as u32, 0);
+    let entry = |sample: f64| (sample.clamp(-1.0, 1.0) * SAMPLING_TOP as f64) as i16;
+    let overtone = |points: &[(i32, i32)]| -> Vec<i16> {
+      let osci = Oscillator::new(points, 128, SMP_COUNT as u32, 0);
       (0..SMP_COUNT as u32)
-        .map(|s| (osci.get_one_sample_overtone(s).clamp(-1.0, 1.0) * SAMPLING_TOP as f64) as i16)
+        .map(|s| entry(osci.get_one_sample_overtone(s)))
         .collect()
     };
     match wave_type {
-      WaveType::Sine => overtone(&mut osci, vec![Point { x: 1, y: 128 }]),
-      WaveType::Saw2 => overtone(
-        &mut osci,
-        (1..=16).map(|i| Point { x: i, y: 128 }).collect(),
-      ),
-      WaveType::Rect2 => overtone(
-        &mut osci,
-        (0..8)
-          .map(|i| Point {
-            x: 1 + i * 2,
-            y: 128,
-          })
-          .collect(),
-      ),
+      WaveType::Sine => overtone(&[(1, 128)]),
+      WaveType::Saw2 => overtone(&(1..=16).map(|i| (i, 128)).collect::<Vec<_>>()),
+      WaveType::Rect2 => overtone(&(0..8).map(|i| (1 + i * 2, 128)).collect::<Vec<_>>()),
       WaveType::Tri => {
         let n = SMP_COUNT as i32;
-        osci.ready_get_sample(
-          vec![
-            Point { x: 0, y: 0 },
-            Point { x: n / 4, y: 128 },
-            Point {
-              x: n * 3 / 4,
-              y: -128,
-            },
-            Point { x: n, y: 0 },
-          ],
-          128,
-          SMP_COUNT as u32,
-          SMP_COUNT as u32,
-        );
+        let points = [(0, 0), (n / 4, 128), (n * 3 / 4, -128), (n, 0)];
+        let osci = Oscillator::new(&points, 128, SMP_COUNT as u32, SMP_COUNT as u32);
         (0..SMP_COUNT as u32)
-          .map(|s| {
-            (osci.get_one_sample_coordinate(s).clamp(-1.0, 1.0) * SAMPLING_TOP as f64) as i16
-          })
+          .map(|s| entry(osci.get_one_sample_coordinate(s)))
           .collect()
       }
       _ => unreachable!("only the oscillator tables are built differently"),

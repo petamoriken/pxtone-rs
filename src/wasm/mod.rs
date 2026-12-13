@@ -1,3 +1,5 @@
+use crate::error::PxtoneError;
+use crate::event::EventRecord;
 use crate::pulse::noise::Noise;
 use crate::reader::Reader;
 use crate::service::{
@@ -23,6 +25,51 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 #[inline(always)]
 fn pack_ptr_len(ptr: *const u8, len: usize) -> u64 {
   (ptr as u32 as u64) << 32 | len as u32 as u64
+}
+
+/// `(ptr, len)` of `bytes` packed as for [`pack_ptr_len`], `(0, 0)` for none.
+fn pack_bytes(bytes: Option<&[u8]>) -> u64 {
+  bytes.map_or(0, |b| pack_ptr_len(b.as_ptr(), b.len()))
+}
+
+/// 0 for success, -1 for any error.
+fn status(result: Result<(), PxtoneError>) -> i32 {
+  if result.is_ok() { 0 } else { -1 }
+}
+
+/// The service `svc` points to, or `None` for null.
+///
+/// # Safety
+/// `svc` must be null or a valid pointer from [`service_new`].
+unsafe fn service<'a>(svc: *const PxtoneService) -> Option<&'a PxtoneService> {
+  unsafe { svc.as_ref() }
+}
+
+/// [`service`], mutably.
+///
+/// # Safety
+/// `svc` must be null or a valid pointer from [`service_new`].
+unsafe fn service_mut<'a>(svc: *mut PxtoneService) -> Option<&'a mut PxtoneService> {
+  unsafe { svc.as_mut() }
+}
+
+/// The `len` bytes at `data`, or `None` for null.
+///
+/// # Safety
+/// `data` must be null or valid for `len` bytes.
+unsafe fn bytes<'a>(data: *const u8, len: usize) -> Option<&'a [u8]> {
+  (!data.is_null()).then(|| unsafe { core::slice::from_raw_parts(data, len) })
+}
+
+/// Event `idx` of the song in `svc`.
+///
+/// # Safety
+/// `svc` must be null or a valid pointer from [`service_new`].
+unsafe fn event<'a>(svc: *const PxtoneService, idx: u32) -> Option<&'a EventRecord> {
+  unsafe { service(svc) }?
+    .events()
+    .records()
+    .get(idx as usize)
 }
 
 /// Allocates `size` bytes on the heap and returns a pointer to the buffer.
@@ -94,15 +141,10 @@ pub unsafe extern "C" fn service_free(ptr: *mut PxtoneService) {
 /// `data` must be valid for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn service_read(svc: *mut PxtoneService, data: *const u8, len: usize) -> i32 {
-  if svc.is_null() || data.is_null() {
+  let (Some(svc), Some(data)) = (unsafe { service_mut(svc) }, unsafe { bytes(data, len) }) else {
     return -1;
-  }
-  let svc = unsafe { &mut *svc };
-  let slice = unsafe { core::slice::from_raw_parts(data, len) };
-  match svc.read(slice.to_vec()) {
-    Ok(()) => 0,
-    Err(_) => -1,
-  }
+  };
+  status(svc.read(data.to_vec()))
 }
 
 /// Validates a `.ptcop`/`.pttune` file from `data[..len]` without creating a persistent service.
@@ -112,17 +154,13 @@ pub unsafe extern "C" fn service_read(svc: *mut PxtoneService, data: *const u8, 
 /// `data` must be valid for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn validate(data: *const u8, len: usize) -> i32 {
-  if data.is_null() {
+  let Some(data) = (unsafe { bytes(data, len) }) else {
     return -1;
-  }
-  let slice = unsafe { core::slice::from_raw_parts(data, len) };
+  };
   let Ok(mut svc) = PxtoneService::new(DestinationQuality::default()) else {
     return -1;
   };
-  match svc.read_metadata(slice) {
-    Ok(()) => 0,
-    Err(_) => -1,
-  }
+  status(svc.read_metadata(data))
 }
 
 /// Prepares synthesizer tones. Must be called after [`service_read`].
@@ -132,14 +170,10 @@ pub unsafe extern "C" fn validate(data: *const u8, len: usize) -> i32 {
 /// `svc` must be a valid pointer from [`service_new`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn service_tones_ready(svc: *mut PxtoneService) -> i32 {
-  if svc.is_null() {
+  let Some(svc) = (unsafe { service_mut(svc) }) else {
     return -1;
-  }
-  let svc = unsafe { &mut *svc };
-  match svc.tones_ready() {
-    Ok(()) => 0,
-    Err(_) => -1,
-  }
+  };
+  status(svc.tones_ready())
 }
 
 /// Prepares playback. Must be called after [`service_tones_ready`].
@@ -158,10 +192,9 @@ pub unsafe extern "C" fn service_moo_preparation(
   unit_mute: i32,
   loop_: i32,
 ) -> i32 {
-  if svc.is_null() {
+  let Some(svc) = (unsafe { service_mut(svc) }) else {
     return -1;
-  }
-  let svc = unsafe { &mut *svc };
+  };
   let start_pos = if start_sample == 0 {
     StartPos::Beginning
   } else {
@@ -179,10 +212,7 @@ pub unsafe extern "C" fn service_moo_preparation(
     start_pos,
     ..VomitPreparation::default()
   };
-  match svc.moo_preparation(prep) {
-    Ok(()) => 0,
-    Err(_) => -1,
-  }
+  status(svc.moo_preparation(prep))
 }
 
 /// Internal: renders PCM samples into `buf[..len]`.
@@ -195,10 +225,12 @@ pub unsafe extern "C" fn service_moo_preparation(
 /// `buf` must be valid for `len` bytes.
 #[unsafe(export_name = "_service_moo_impl")]
 pub unsafe extern "C" fn service_moo(svc: *mut PxtoneService, buf: *mut u8, len: usize) -> u64 {
-  if svc.is_null() || buf.is_null() {
+  let Some(svc) = (unsafe { service_mut(svc) }) else {
+    return 0;
+  };
+  if buf.is_null() {
     return 0;
   }
-  let svc = unsafe { &mut *svc };
   let slice = unsafe { core::slice::from_raw_parts_mut(buf, len) };
   let written = svc.moo(slice);
   pack_ptr_len(buf, written)
@@ -219,14 +251,13 @@ pub unsafe extern "C" fn service_render_noise(
   data: *const u8,
   data_len: usize,
 ) -> u64 {
-  if svc.is_null() || data.is_null() {
+  let (Some(svc), Some(data)) = (unsafe { service_mut(svc) }, unsafe {
+    bytes(data, data_len)
+  }) else {
     return 0;
-  }
-  let svc = unsafe { &mut *svc };
-  let slice = unsafe { core::slice::from_raw_parts(data, data_len) };
-  let wave = match svc.render_noise(slice) {
-    Ok(w) => w,
-    Err(_) => return 0,
+  };
+  let Ok(wave) = svc.render_noise(data) else {
+    return 0;
   };
   let len = wave.samples.len();
   if len == 0 {
@@ -251,15 +282,10 @@ pub unsafe extern "C" fn service_render_noise(
 /// `data` must be valid for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn validate_noise(data: *const u8, len: usize) -> i32 {
-  if data.is_null() {
+  let Some(data) = (unsafe { bytes(data, len) }) else {
     return -1;
-  }
-  let slice = unsafe { core::slice::from_raw_parts(data, len) };
-  let mut noise = Noise::new();
-  match noise.read(&mut Reader::new(slice)) {
-    Ok(()) => 0,
-    Err(_) => -1,
-  }
+  };
+  status(Noise::new().read(&mut Reader::new(data)))
 }
 
 // --- Master getters (internal; exported via WAT multi-value wrapper `service_get_master`) ---
@@ -270,10 +296,7 @@ pub unsafe extern "C" fn validate_noise(data: *const u8, len: usize) -> i32 {
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_ticks_per_beat_impl")]
 pub unsafe extern "C" fn service_get_ticks_per_beat(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.master().ticks_per_beat() as u32
+  unsafe { service(svc) }.map_or(0, |svc| svc.master().ticks_per_beat() as u32)
 }
 
 /// Internal: returns the beats per measure. Returns 0 if `svc` is null.
@@ -282,10 +305,7 @@ pub unsafe extern "C" fn service_get_ticks_per_beat(svc: *const PxtoneService) -
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_beats_per_measure_impl")]
 pub unsafe extern "C" fn service_get_beats_per_measure(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.master().beats_per_measure() as u32
+  unsafe { service(svc) }.map_or(0, |svc| svc.master().beats_per_measure() as u32)
 }
 
 /// Internal: returns the tempo in beats per minute. Returns 0.0 if `svc` is null.
@@ -294,10 +314,7 @@ pub unsafe extern "C" fn service_get_beats_per_measure(svc: *const PxtoneService
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_beat_tempo_impl")]
 pub unsafe extern "C" fn service_get_beat_tempo(svc: *const PxtoneService) -> f32 {
-  if svc.is_null() {
-    return 0.0;
-  }
-  unsafe { &*svc }.master().beat_tempo()
+  unsafe { service(svc) }.map_or(0.0, |svc| svc.master().beat_tempo())
 }
 
 /// Internal: returns the measure count. Returns 0 if `svc` is null.
@@ -306,10 +323,7 @@ pub unsafe extern "C" fn service_get_beat_tempo(svc: *const PxtoneService) -> f3
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_measure_count_impl")]
 pub unsafe extern "C" fn service_get_measure_count(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.master().measure_count()
+  unsafe { service(svc) }.map_or(0, |svc| svc.master().measure_count())
 }
 
 /// Internal: returns the loop start in measures. Returns 0 if `svc` is null.
@@ -318,10 +332,7 @@ pub unsafe extern "C" fn service_get_measure_count(svc: *const PxtoneService) ->
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_repeat_measure_impl")]
 pub unsafe extern "C" fn service_get_repeat_measure(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.master().repeat_measure()
+  unsafe { service(svc) }.map_or(0, |svc| svc.master().repeat_measure())
 }
 
 /// Internal: returns the loop end in measures, 0 meaning the full song. Returns 0 if `svc` is null.
@@ -330,10 +341,7 @@ pub unsafe extern "C" fn service_get_repeat_measure(svc: *const PxtoneService) -
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_last_measure_impl")]
 pub unsafe extern "C" fn service_get_last_measure(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.master().last_measure()
+  unsafe { service(svc) }.map_or(0, |svc| svc.master().last_measure())
 }
 
 // --- Text getters (internal; exported via WAT multi-value wrappers) ---
@@ -346,14 +354,7 @@ pub unsafe extern "C" fn service_get_last_measure(svc: *const PxtoneService) -> 
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_text_name_impl")]
 pub unsafe extern "C" fn service_get_text_name(svc: *const PxtoneService) -> u64 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  match svc.text().name() {
-    Some(bytes) => pack_ptr_len(bytes.as_ptr(), bytes.len()),
-    None => 0,
-  }
+  pack_bytes(unsafe { service(svc) }.and_then(|svc| svc.text().name()))
 }
 
 /// Internal: returns `(ptr, len)` for the song comment as raw Shift-JIS bytes, packed as
@@ -364,14 +365,7 @@ pub unsafe extern "C" fn service_get_text_name(svc: *const PxtoneService) -> u64
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_text_comment_impl")]
 pub unsafe extern "C" fn service_get_text_comment(svc: *const PxtoneService) -> u64 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  match svc.text().comment() {
-    Some(bytes) => pack_ptr_len(bytes.as_ptr(), bytes.len()),
-    None => 0,
-  }
+  pack_bytes(unsafe { service(svc) }.and_then(|svc| svc.text().comment()))
 }
 
 // --- Unit getters ---
@@ -383,10 +377,7 @@ pub unsafe extern "C" fn service_get_text_comment(svc: *const PxtoneService) -> 
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn service_get_unit_count(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.units().len() as u32
+  unsafe { service(svc) }.map_or(0, |svc| svc.units().len() as u32)
 }
 
 /// Internal: returns `(ptr, len)` for the unit's raw name bytes, packed as
@@ -397,17 +388,7 @@ pub unsafe extern "C" fn service_get_unit_count(svc: *const PxtoneService) -> u3
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_unit_name_impl")]
 pub unsafe extern "C" fn service_get_unit_name(svc: *const PxtoneService, idx: u32) -> u64 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  match svc.units().get(idx as usize) {
-    Some(unit) => {
-      let name = unit.name();
-      pack_ptr_len(name.as_ptr(), name.len())
-    }
-    None => 0,
-  }
+  pack_bytes(unsafe { service(svc) }.and_then(|svc| Some(svc.units().get(idx as usize)?.name())))
 }
 
 /// Returns 1 if the unit at `idx` is active (not muted), 0 if muted, -1 on error.
@@ -416,20 +397,9 @@ pub unsafe extern "C" fn service_get_unit_name(svc: *const PxtoneService, idx: u
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn service_get_unit_played(svc: *const PxtoneService, idx: u32) -> i32 {
-  if svc.is_null() {
-    return -1;
-  }
-  let svc = unsafe { &*svc };
-  match svc.units().get(idx as usize) {
-    Some(u) => {
-      if u.played() {
-        1
-      } else {
-        0
-      }
-    }
-    None => -1,
-  }
+  unsafe { service(svc) }
+    .and_then(|svc| svc.units().get(idx as usize))
+    .map_or(-1, |u| u.played() as i32)
 }
 
 /// Sets whether the unit at `idx` is active (not muted).
@@ -443,11 +413,7 @@ pub unsafe extern "C" fn service_set_unit_played(
   idx: u32,
   played: i32,
 ) -> i32 {
-  if svc.is_null() {
-    return -1;
-  }
-  let svc = unsafe { &mut *svc };
-  match svc.units_mut().get_mut(idx as usize) {
+  match unsafe { service_mut(svc) }.and_then(|svc| svc.units_mut().get_mut(idx as usize)) {
     Some(u) => {
       u.set_played(played != 0);
       0
@@ -465,10 +431,7 @@ pub unsafe extern "C" fn service_set_unit_played(
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn service_get_event_count(svc: *const PxtoneService) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  unsafe { &*svc }.events().records().len() as u32
+  unsafe { service(svc) }.map_or(0, |svc| svc.events().records().len() as u32)
 }
 
 /// Internal: returns the tick of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
@@ -477,15 +440,7 @@ pub unsafe extern "C" fn service_get_event_count(svc: *const PxtoneService) -> u
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_tick_impl")]
 pub unsafe extern "C" fn service_get_event_tick(svc: *const PxtoneService, idx: u32) -> i32 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  svc
-    .events()
-    .records()
-    .get(idx as usize)
-    .map_or(0, |e| e.tick())
+  unsafe { event(svc, idx) }.map_or(0, |e| e.tick())
 }
 
 /// Internal: returns the unit index of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
@@ -494,15 +449,7 @@ pub unsafe extern "C" fn service_get_event_tick(svc: *const PxtoneService, idx: 
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_unit_index_impl")]
 pub unsafe extern "C" fn service_get_event_unit_index(svc: *const PxtoneService, idx: u32) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  svc
-    .events()
-    .records()
-    .get(idx as usize)
-    .map_or(0, |e| e.unit_index() as u32)
+  unsafe { event(svc, idx) }.map_or(0, |e| e.unit_index() as u32)
 }
 
 /// Internal: returns the kind of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
@@ -511,15 +458,7 @@ pub unsafe extern "C" fn service_get_event_unit_index(svc: *const PxtoneService,
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_kind_impl")]
 pub unsafe extern "C" fn service_get_event_kind(svc: *const PxtoneService, idx: u32) -> u32 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  svc
-    .events()
-    .records()
-    .get(idx as usize)
-    .map_or(0, |e| e.kind() as u32)
+  unsafe { event(svc, idx) }.map_or(0, |e| e.kind() as u32)
 }
 
 /// Internal: returns the value of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
@@ -528,13 +467,5 @@ pub unsafe extern "C" fn service_get_event_kind(svc: *const PxtoneService, idx: 
 /// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_value_impl")]
 pub unsafe extern "C" fn service_get_event_value(svc: *const PxtoneService, idx: u32) -> i32 {
-  if svc.is_null() {
-    return 0;
-  }
-  let svc = unsafe { &*svc };
-  svc
-    .events()
-    .records()
-    .get(idx as usize)
-    .map_or(0, |e| e.value())
+  unsafe { event(svc, idx) }.map_or(0, |e| e.value())
 }
