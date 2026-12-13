@@ -171,20 +171,27 @@ function countTrailingBackslashes(wat: string, at: number): number {
   return count;
 }
 
+/** The addresses the code names, as `i32.const` operands. */
+function codeAnchors(wat: string): Set<number> {
+  const anchors = new Set<number>();
+  for (const match of wat.matchAll(/\(i32\.const (\d+)\)/g)) {
+    anchors.add(Number(match[1]));
+  }
+  return anchors;
+}
+
 /**
  * Zeroes the panic `Location`s and the source paths they name.
  *
  * A range is only cleared when no `i32.const` in the module points into it, so
- * anything still live is left alone.
+ * anything still live is left alone. `original` holds the addresses the code
+ * named before the panic calls were dropped.
  */
-function blankPanicData(wat: string): string {
+function blankPanicData(wat: string, original: Set<number>): string {
   const segments = dataSegments(wat);
   if (segments.length === 0) return wat;
 
-  const live = new Set<number>();
-  for (const match of wat.matchAll(/\(i32\.const (\d+)\)/g)) {
-    live.add(Number(match[1]));
-  }
+  const live = codeAnchors(wat);
   const isFree = (from: number, to: number) => {
     for (let address = from; address < to; address++) {
       if (live.has(address)) return false;
@@ -232,6 +239,17 @@ function blankPanicData(wat: string): string {
   // Whatever is left of a panic site is its message. A printable run can be
   // cleared once nothing points into it, neither code nor a pointer that is
   // still stored in the data itself.
+  //
+  // Being unanchored is not enough on its own: a table is only ever named by
+  // its first address, so its interior is unanchored too, and its entries can
+  // read as printable text. The noise wave tables and libvorbis' floor 1 dB
+  // table both do, and lost runs of their values to this. So a run is also
+  // attributed to the object it sits in -- the nearest address at or before
+  // its end that anything names, before or after the stubbing -- and only
+  // cleared if that object was named by the code alone and is not any more,
+  // which is what happens to a panic message whose call was dropped. The
+  // later pieces of a message are only reached as offsets from the first, so
+  // they are attributed to it too.
   const anchored = new Set(live);
   for (const segment of segments) {
     const view = new DataView(segment.bytes.buffer, segment.bytes.byteOffset);
@@ -245,12 +263,27 @@ function blankPanicData(wat: string): string {
     }
     return true;
   };
+  const owners = [...new Set([...anchored, ...original])].sort((a, b) => a - b);
+  const lostItsAnchor = (to: number) => {
+    // The last owner below `to`.
+    let low = 0;
+    let high = owners.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (owners[middle] < to) low = middle + 1;
+      else high = middle;
+    }
+    const owner = owners[low - 1];
+    return owner !== undefined && original.has(owner) && !anchored.has(owner);
+  };
 
   for (const segment of segments) {
     const text = new TextDecoder("latin1").decode(segment.bytes);
     for (const match of text.matchAll(/[\x20-\x7e]{8,}/g)) {
       const address = segment.address + match.index;
-      if (!isUnanchored(address, address + match[0].length)) continue;
+      const end = address + match[0].length;
+      if (!isUnanchored(address, end)) continue;
+      if (!lostItsAnchor(end)) continue;
       segment.bytes.fill(0, match.index, match.index + match[0].length);
       cleared += match[0].length;
     }
@@ -273,6 +306,7 @@ try {
   await run("wasm-dis", [wasmFile, "-o", watFile, ...extraFlags]);
   let wat = await Deno.readTextFile(watFile);
 
+  const original = codeAnchors(wat);
   const names = [...wat.matchAll(/^ \(func (\$[^\s)]+)/gm)]
     .map((match) => match[1])
     .filter((name) => PANIC_ENTRY_POINTS.some((entry) => name.includes(entry)));
@@ -287,7 +321,7 @@ try {
     if (at >= 0) wat = stubFunction(wat, at);
   }
 
-  wat = blankPanicData(wat);
+  wat = blankPanicData(wat, original);
 
   await Deno.writeTextFile(watFile, wat);
   await run("wasm-as", [watFile, "-o", wasmFile, ...extraFlags]);

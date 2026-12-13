@@ -10,7 +10,7 @@ use crate::event::{
 use crate::master::Master;
 use crate::pulse::frequency::FrequencyTable;
 use crate::pulse::noise::Noise;
-use crate::pulse::noise_builder::NoiseBuilder;
+use crate::pulse::noise_builder::build_noise;
 use crate::reader::Reader;
 use crate::text::Text;
 use crate::unit::{MAX_CHANNEL, MAX_GROUP_COUNT, MAX_UNIT_CONTROL_VOICE, MixPlanes, Unit};
@@ -287,7 +287,6 @@ pub struct PxtoneService {
   pub(crate) overdrives: ArrayVec<[OverDrive; MAX_OVERDRIVE_COUNT]>,
   pub(crate) woices: Vec<Woice>,
 
-  noise_builder: NoiseBuilder,
   frequency: FrequencyTable,
 
   // Output quality
@@ -349,7 +348,6 @@ impl PxtoneService {
       units: Vec::new(),
       delays: ArrayVec::new(),
       overdrives: ArrayVec::new(),
-      noise_builder: NoiseBuilder::new(),
       frequency: FrequencyTable::new(),
 
       dst_channels: quality.channels,
@@ -446,7 +444,7 @@ impl PxtoneService {
   pub fn render_noise(&mut self, data: &[u8]) -> Result<NoiseWave, PxtoneError> {
     let mut noise = Noise::new();
     noise.read(&mut Reader::new(data))?;
-    let pcm = self.noise_builder.build_noise(
+    let pcm = build_noise(
       &mut noise,
       self.dst_channels,
       self.dst_sample_rate,
@@ -809,12 +807,11 @@ impl PxtoneService {
   pub fn tones_ready(&mut self) -> Result<(), PxtoneError> {
     let sample_rate = self.dst_sample_rate;
 
-    // noise_builder, freq, woices, and raw_data are independent fields — simultaneous borrows are OK
-    let noise_builder = &mut self.noise_builder;
+    // freq, woices, and raw_data are independent fields — simultaneous borrows are OK
     let freq = &self.frequency;
     let raw_data: &[u8] = &self.raw_data;
     for w in &mut self.woices {
-      w.tone_ready(noise_builder, freq, sample_rate, raw_data)?;
+      w.tone_ready(freq, sample_rate, raw_data)?;
     }
     self.raw_data = Vec::new();
     for d in &mut self.delays {

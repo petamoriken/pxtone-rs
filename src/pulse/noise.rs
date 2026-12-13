@@ -27,6 +27,7 @@ pub(crate) enum WaveType {
   Saw8 = 16,
 }
 
+#[cfg(test)]
 pub(crate) const WAVETYPE_COUNT: usize = 17;
 
 impl TryFrom<i32> for WaveType {

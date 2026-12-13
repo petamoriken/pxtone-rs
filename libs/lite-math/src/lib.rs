@@ -27,7 +27,7 @@ use sys as math;
 /// turn the same arguments away, so that every target answers alike.
 const MAX_ARGUMENT: f64 = 1.0e6;
 
-fn in_domain(x: f64) -> bool {
+const fn in_domain(x: f64) -> bool {
   !x.is_nan() && x.abs() <= MAX_ARGUMENT
 }
 
@@ -38,6 +38,18 @@ fn in_domain(x: f64) -> bool {
 #[inline]
 pub fn sin(x: f64) -> f64 {
   math::sin(x)
+}
+
+/// Returns the sine of `x` radians, evaluable in a `const`.
+///
+/// This is the series wasm's [`sin`] runs, on every target, so a table built
+/// from it at compile time holds what the wasm build would have computed at
+/// run time. On the targets whose [`sin`] is libm the two can sit an ulp apart;
+/// a caller that has to match libm there checks that it does. See [`sin`] for
+/// the domain.
+#[inline]
+pub const fn sin_const(x: f64) -> f64 {
+  series::sin(x)
 }
 
 /// Returns the cosine of `x` radians. See [`sin`] for the domain.
@@ -176,13 +188,15 @@ mod sys {
   }
 }
 
-/// The maths for wasm, which has no libm worth calling.
+/// The sine and cosine series, as `const fn`s.
 ///
-/// Compiled under `cfg(test)` on the other targets too, where the tests hold
-/// their libm to it: the `f64` entry points are worth about 3e-9 relative
-/// before narrowing, a good deal finer than the `f32` the callers keep.
-#[cfg(any(target_family = "wasm", test))]
-mod portable {
+/// `portable` hands these out as its [`sin`] and [`cos`], and [`sin_const`]
+/// evaluates the same series at compile time, so a table built in a `const`
+/// holds what wasm would have computed at run time, bit for bit. Compiled on
+/// every target for the sake of [`sin_const`]; the arithmetic is IEEE `f64`
+/// either way, and const evaluation rounds every operation the way the
+/// hardware does.
+mod series {
   /// 2/pi, used to find the quadrant of the argument.
   const FRAC_2_PI: f64 = 0.636_619_772_367_581_3;
   /// pi/2, split so that `n * PI_2_HI` is exact: the high half carries 33
@@ -192,7 +206,7 @@ mod portable {
   const PI_2_HI: f64 = 1.570_796_326_734_125_6;
   const PI_2_LO: f64 = 6.077_100_506_506_192e-11;
 
-  /// The sine and cosine inline, where [`exp`] and [`atan`] below do not: the
+  /// The sine and cosine inline, where `portable`'s `exp` and `atan` do not: the
   /// wave tables call these often enough for the reduction, the quadrant and
   /// the series to be worth folding into the caller, and the four functions
   /// come out 295 bytes smaller as one, worth 4.1% of `tones_ready`. Dropping
@@ -200,15 +214,16 @@ mod portable {
   /// two lane version would have to do -- costs 4.8% instead, which is where
   /// hand vectorizing this crate stops being worth measuring.
   #[inline]
-  pub(super) fn sin(x: f64) -> f64 {
+  pub(super) const fn sin(x: f64) -> f64 {
     match reduce(x) {
       Some((quadrant, r)) => quadrant_sin(quadrant, r),
       None => f64::NAN,
     }
   }
 
+  #[cfg(any(target_family = "wasm", test))]
   #[inline]
-  pub(super) fn cos(x: f64) -> f64 {
+  pub(super) const fn cos(x: f64) -> f64 {
     match reduce(x) {
       // cos(x) == sin(x + pi/2), one quadrant along.
       Some((quadrant, r)) => quadrant_sin(quadrant + 1, r),
@@ -216,16 +231,9 @@ mod portable {
     }
   }
 
-  /// No `f32` grade fit to go with it: the one caller is cold, and a second
-  /// series would be a second thing to keep in step with libm.
-  #[inline]
-  pub(super) fn cosf(x: f32) -> f32 {
-    cos(x as f64) as f32
-  }
-
   /// Splits `x` into a quadrant index and a remainder in `[-pi/4, pi/4]`, so
   /// that `x == quadrant * pi/2 + remainder`. `None` outside the domain.
-  fn reduce(x: f64) -> Option<(i64, f64)> {
+  const fn reduce(x: f64) -> Option<(i64, f64)> {
     if !super::in_domain(x) {
       return None;
     }
@@ -240,7 +248,7 @@ mod portable {
 
   /// Evaluates `sin(quadrant * pi/2 + r)`, using only the polynomial it needs.
   #[inline]
-  fn quadrant_sin(quadrant: i64, r: f64) -> f64 {
+  const fn quadrant_sin(quadrant: i64, r: f64) -> f64 {
     match quadrant & 3 {
       0 => sin_poly(r),
       1 => cos_poly(r),
@@ -257,7 +265,7 @@ mod portable {
   /// the rounding boundary for one argument in fifty -- which is what kept the
   /// window and MDCT tables off libvorbis'.
   #[inline]
-  fn sin_poly(r: f64) -> f64 {
+  const fn sin_poly(r: f64) -> f64 {
     const S0: f64 = 1.0;
     const S1: f64 = -0.166_666_666_666_666_66;
     const S2: f64 = 0.008_333_333_333_333_333;
@@ -274,7 +282,7 @@ mod portable {
   /// Maclaurin series for `cos(r)`, truncated the same way: `r^18/18!` is
   /// 2.2e-18 of the result over `[-pi/4, pi/4]`. See [`sin_poly`].
   #[inline]
-  fn cos_poly(r: f64) -> f64 {
+  const fn cos_poly(r: f64) -> f64 {
     const C0: f64 = 1.0;
     const C1: f64 = -0.5;
     const C2: f64 = 0.041_666_666_666_666_664;
@@ -287,6 +295,23 @@ mod portable {
 
     let r2 = r * r;
     C0 + r2 * (C1 + r2 * (C2 + r2 * (C3 + r2 * (C4 + r2 * (C5 + r2 * (C6 + r2 * (C7 + r2 * C8)))))))
+  }
+}
+
+/// The maths for wasm, which has no libm worth calling.
+///
+/// Compiled under `cfg(test)` on the other targets too, where the tests hold
+/// their libm to it: the `f64` entry points are worth about 3e-9 relative
+/// before narrowing, a good deal finer than the `f32` the callers keep.
+#[cfg(any(target_family = "wasm", test))]
+mod portable {
+  pub(super) use super::series::{cos, sin};
+
+  /// No `f32` grade fit to go with it: the one caller is cold, and a second
+  /// series would be a second thing to keep in step with libm.
+  #[inline]
+  pub(super) fn cosf(x: f32) -> f32 {
+    cos(x as f64) as f32
   }
 
   /// `f64.sqrt`, from the `src/wasm.s` that `build.rs` assembles: stable Rust
