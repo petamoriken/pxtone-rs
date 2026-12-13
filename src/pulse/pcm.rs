@@ -135,10 +135,12 @@ impl Pcm {
       }
       // stereo → mono
       (2, 1) => {
-        let mut w = zeroed(total * self.bits_per_sample as usize / 8 / 2)?;
+        // `total` counts frames, so the mono buffer is one sample a frame.
+        // It was half that, and only the first half of the frames came over.
+        let mut w = zeroed(total * self.bits_per_sample as usize / 8)?;
         match self.bits_per_sample {
           8 => {
-            for (i, item) in w.iter_mut().enumerate().take(total / 2) {
+            for (i, item) in w.iter_mut().enumerate() {
               let a = self.samples[i * 2] as i32;
               let b = self.samples[i * 2 + 1] as i32;
               *item = ((a + b) / 2) as u8;
@@ -148,10 +150,10 @@ impl Pcm {
             #[cfg(target_feature = "simd128")]
             // SAFETY: wasm32 linear memory allows unaligned SIMD access
             unsafe {
-              simd::stereo16_to_mono(&self.samples, &mut w, total / 2);
+              simd::stereo16_to_mono(&self.samples, &mut w, total);
             }
             #[cfg(not(target_feature = "simd128"))]
-            for i in 0..total / 2 {
+            for i in 0..total {
               let a = i16::from_le_bytes([self.samples[i * 4], self.samples[i * 4 + 1]]) as i32;
               let b = i16::from_le_bytes([self.samples[i * 4 + 2], self.samples[i * 4 + 3]]) as i32;
               let out = ((a + b) / 2) as i16;
@@ -179,7 +181,8 @@ impl Pcm {
     let work = match (self.bits_per_sample, new_bits_per_sample) {
       // 16 → 8
       (16, 8) => {
-        let mut w = zeroed(total / 2)?;
+        // `total` counts samples, one byte each at 8 bits. It was half that.
+        let mut w = zeroed(total)?;
         for (i, item) in w.iter_mut().enumerate() {
           let v = i16::from_le_bytes([self.samples[i * 2], self.samples[i * 2 + 1]]);
           *item = ((v as i32 / 0x100) + 128) as u8;
@@ -350,5 +353,38 @@ mod simd {
       dst[i * 2 + 1] = bytes[1];
       i += 1;
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn le16(values: &[i16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+  }
+
+  /// Every frame comes over, as in the C++'s `_Convert_ChannelNum`; the
+  /// buffer was half the size and only the first half of the frames did.
+  #[test]
+  fn folds_every_stereo_frame_to_mono() {
+    let stereo: Vec<i16> = (0..9).flat_map(|i| [i * 100, -i * 100 + 1]).collect();
+    let mut pcm = Pcm::from_samples(2, 44100, 16, le16(&stereo)).unwrap();
+    pcm.convert(1, 44100, 16).unwrap();
+    let mono: Vec<i16> = (0..9).map(|i| (i * 100 + (-i * 100 + 1)) / 2).collect();
+    assert_eq!(pcm.samples(), le16(&mono));
+
+    let mut pcm = Pcm::from_samples(2, 44100, 8, vec![10, 20, 30, 41, 200, 100]).unwrap();
+    pcm.convert(1, 44100, 8).unwrap();
+    assert_eq!(pcm.samples(), [15, 35, 150]);
+  }
+
+  /// Every sample comes over, one byte each, as in the C++'s
+  /// `_Convert_BitPerSample`; the buffer was half the size.
+  #[test]
+  fn narrows_every_sample_to_8_bits() {
+    let mut pcm = Pcm::from_samples(2, 44100, 16, le16(&[0, 0x100, -0x100, 0x7fff])).unwrap();
+    pcm.convert(2, 44100, 8).unwrap();
+    assert_eq!(pcm.samples(), [128, 129, 127, 255]);
   }
 }
