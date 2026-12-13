@@ -231,8 +231,8 @@ impl Woice {
     let _x3x_unit_no = r.read_u16()?;
     let basic_key = r.read_u16()? as u32;
     let voice_flags = r.read_u32()?;
-    let channels = r.read_u16()? as u8;
-    let bits_per_sample = r.read_u16()? as u8;
+    let channels = r.read_u16()?;
+    let bits_per_sample = r.read_u16()?;
     let sample_rate = r.read_u32()?;
     let tuning = r.read_f32()?;
     let data_size = r.read_u32()?;
@@ -241,10 +241,18 @@ impl Woice {
       return Err(PxtoneError::UnknownFormat);
     }
 
+    // Checked before narrowing, so that 256 channels is not taken for 0 nor
+    // 257 for mono. The C++ takes any count and rate here and only fails in
+    // `Convert`, which handles mono and stereo; with 0 channels it divides by
+    // zero first, and a rate of 0 sizes the converted buffer at infinity.
     if bits_per_sample != 8 && bits_per_sample != 16 {
       return Err(PxtoneError::UnknownFormat);
     }
-    let frame_count = data_size * 8 / bits_per_sample as u32 / channels as u32;
+    if !matches!(channels, 1 | 2) || sample_rate == 0 {
+      return Err(PxtoneError::UnknownFormat);
+    }
+    let (channels, bits_per_sample) = (channels as u8, bits_per_sample as u8);
+    let frame_count = data_size / (bits_per_sample as u32 / 8 * channels as u32);
     let data_offset = r.position();
     r.skip(data_size as u64)?;
 

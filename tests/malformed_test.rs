@@ -127,3 +127,50 @@ fn rejects_a_master_it_cannot_divide_by() {
     );
   }
 }
+
+/// A `matePCM ` chunk of `data` bytes.
+fn pcm(channels: u16, bits_per_sample: u16, sample_rate: u32, data: &[u8]) -> Vec<u8> {
+  let mut body = Vec::new();
+  body.extend_from_slice(&0u16.to_le_bytes()); // x3x unit
+  body.extend_from_slice(&0x6000u16.to_le_bytes()); // basic key
+  body.extend_from_slice(&0u32.to_le_bytes()); // voice flags
+  body.extend_from_slice(&channels.to_le_bytes());
+  body.extend_from_slice(&bits_per_sample.to_le_bytes());
+  body.extend_from_slice(&sample_rate.to_le_bytes());
+  body.extend_from_slice(&1.0f32.to_le_bytes()); // tuning
+  body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+  body.extend_from_slice(data);
+  body
+}
+
+fn song_with_pcm(channels: u16, bits_per_sample: u16, sample_rate: u32) -> Vec<u8> {
+  Song::new()
+    .master(480, 4, 120.0)
+    .units(1)
+    .chunk(
+      b"matePCM ",
+      &pcm(channels, bits_per_sample, sample_rate, &[0; 64]),
+    )
+    .events(&[(0, 0, 1, 480)])
+    .end()
+}
+
+/// Mono and stereo are all the conversion handles. 0 channels divided by zero
+/// while reading, 256 read as 0 and 257 as mono, and a rate of 0 sized the
+/// converted buffer at `usize::MAX`.
+#[test]
+fn rejects_pcm_it_cannot_convert() {
+  for (channels, sample_rate) in [(0, 22050), (3, 22050), (256, 22050), (257, 22050), (1, 0)] {
+    assert!(
+      service()
+        .read(song_with_pcm(channels, 16, sample_rate))
+        .is_err(),
+      "{channels} channels at {sample_rate} Hz"
+    );
+  }
+  for channels in [1, 2] {
+    for bits_per_sample in [8, 16] {
+      assert!(play(song_with_pcm(channels, bits_per_sample, 11025), 64).is_ok());
+    }
+  }
+}
