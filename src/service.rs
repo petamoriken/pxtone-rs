@@ -489,6 +489,10 @@ impl PxtoneService {
       self.x3x_set_voice_names();
     }
 
+    if !self.master.is_playable() {
+      return Err(PxtoneError::BrokenFile);
+    }
+
     let max_event_tick = self.events.get_max_tick() as u32;
     let last_master_tick = self.master.get_last_tick();
     self

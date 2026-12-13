@@ -77,6 +77,18 @@ impl Master {
     }
   }
 
+  /// Whether the song length and the tempo can be divided by: the measure
+  /// count divides by `ticks_per_beat` and `beats_per_measure`, and playback
+  /// divides by the rate the tempo gives. The C++ divides by zero on the
+  /// first two, and a NaN tempo slips past the `rate <= 0` guards and left
+  /// `moo` walking all of `u32` to find when an event fires.
+  pub(crate) fn is_playable(&self) -> bool {
+    self.ticks_per_beat != 0
+      && self.beats_per_measure != 0
+      && self.beat_tempo > 0.0
+      && self.beat_tempo.is_finite()
+  }
+
   pub(crate) fn adjust_measure_count(&mut self, tick: u32) {
     let b_count = tick.div_ceil(self.ticks_per_beat as u32);
     let m_count = b_count.div_ceil(self.beats_per_measure as u32);
