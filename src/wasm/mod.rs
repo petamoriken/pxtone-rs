@@ -264,6 +264,10 @@ pub unsafe extern "C" fn validate_noise(data: *const u8, len: usize) -> i32 {
 
 // --- Master getters (internal; exported via WAT multi-value wrapper `service_get_master`) ---
 
+/// Internal: returns the ticks per beat. Returns 0 if `svc` is null.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_ticks_per_beat_impl")]
 pub unsafe extern "C" fn service_get_ticks_per_beat(svc: *const PxtoneService) -> u32 {
   if svc.is_null() {
@@ -272,6 +276,10 @@ pub unsafe extern "C" fn service_get_ticks_per_beat(svc: *const PxtoneService) -
   unsafe { &*svc }.master().ticks_per_beat() as u32
 }
 
+/// Internal: returns the beats per measure. Returns 0 if `svc` is null.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_beats_per_measure_impl")]
 pub unsafe extern "C" fn service_get_beats_per_measure(svc: *const PxtoneService) -> u32 {
   if svc.is_null() {
@@ -280,6 +288,10 @@ pub unsafe extern "C" fn service_get_beats_per_measure(svc: *const PxtoneService
   unsafe { &*svc }.master().beats_per_measure() as u32
 }
 
+/// Internal: returns the tempo in beats per minute. Returns 0.0 if `svc` is null.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_beat_tempo_impl")]
 pub unsafe extern "C" fn service_get_beat_tempo(svc: *const PxtoneService) -> f32 {
   if svc.is_null() {
@@ -288,6 +300,10 @@ pub unsafe extern "C" fn service_get_beat_tempo(svc: *const PxtoneService) -> f3
   unsafe { &*svc }.master().beat_tempo()
 }
 
+/// Internal: returns the measure count. Returns 0 if `svc` is null.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_measure_count_impl")]
 pub unsafe extern "C" fn service_get_measure_count(svc: *const PxtoneService) -> u32 {
   if svc.is_null() {
@@ -296,6 +312,10 @@ pub unsafe extern "C" fn service_get_measure_count(svc: *const PxtoneService) ->
   unsafe { &*svc }.master().measure_count()
 }
 
+/// Internal: returns the loop start in measures. Returns 0 if `svc` is null.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_repeat_measure_impl")]
 pub unsafe extern "C" fn service_get_repeat_measure(svc: *const PxtoneService) -> u32 {
   if svc.is_null() {
@@ -304,6 +324,10 @@ pub unsafe extern "C" fn service_get_repeat_measure(svc: *const PxtoneService) -
   unsafe { &*svc }.master().repeat_measure()
 }
 
+/// Internal: returns the loop end in measures, 0 meaning the full song. Returns 0 if `svc` is null.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_last_measure_impl")]
 pub unsafe extern "C" fn service_get_last_measure(svc: *const PxtoneService) -> u32 {
   if svc.is_null() {
@@ -447,6 +471,10 @@ pub unsafe extern "C" fn service_get_event_count(svc: *const PxtoneService) -> u
   unsafe { &*svc }.events().records().len() as u32
 }
 
+/// Internal: returns the tick of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_tick_impl")]
 pub unsafe extern "C" fn service_get_event_tick(svc: *const PxtoneService, idx: u32) -> i32 {
   if svc.is_null() {
@@ -460,6 +488,10 @@ pub unsafe extern "C" fn service_get_event_tick(svc: *const PxtoneService, idx: 
     .map_or(0, |e| e.tick())
 }
 
+/// Internal: returns the unit index of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_unit_index_impl")]
 pub unsafe extern "C" fn service_get_event_unit_index(svc: *const PxtoneService, idx: u32) -> u32 {
   if svc.is_null() {
@@ -473,6 +505,10 @@ pub unsafe extern "C" fn service_get_event_unit_index(svc: *const PxtoneService,
     .map_or(0, |e| e.unit_index() as u32)
 }
 
+/// Internal: returns the kind of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_kind_impl")]
 pub unsafe extern "C" fn service_get_event_kind(svc: *const PxtoneService, idx: u32) -> u32 {
   if svc.is_null() {
@@ -486,6 +522,10 @@ pub unsafe extern "C" fn service_get_event_kind(svc: *const PxtoneService, idx: 
     .map_or(0, |e| e.kind() as u32)
 }
 
+/// Internal: returns the value of event `idx`. Returns 0 if `svc` is null or `idx` is out of range.
+///
+/// # Safety
+/// `svc` must be a valid pointer from [`service_new`] or null.
 #[unsafe(export_name = "_service_get_event_value_impl")]
 pub unsafe extern "C" fn service_get_event_value(svc: *const PxtoneService, idx: u32) -> i32 {
   if svc.is_null() {
