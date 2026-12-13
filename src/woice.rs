@@ -627,13 +627,22 @@ fn ptv_read_envelope(r: &mut Reader<'_>, envelope: &mut VoiceEnvelope) -> Result
   if tail_count != 1 {
     return Err(PxtoneError::UnknownFormat);
   }
+  // The points' x are in frames of `fps`, so 0 makes every duration
+  // infinite; the C++ casts that to `int32_t`, which is undefined.
+  if fps == 0 {
+    return Err(PxtoneError::UnknownFormat);
+  }
 
   envelope.fps = fps;
   envelope.head_count = head_count;
   envelope.body_count = body_count;
   envelope.tail_count = tail_count;
 
-  let total = head_count + body_count + tail_count;
+  // Wrapping, a head count near `u32::MAX` read no points at all and left
+  // `tone_ready_envelope` slicing that many out of none.
+  let total = head_count
+    .checked_add(body_count + tail_count)
+    .ok_or(PxtoneError::UnknownFormat)?;
   for _ in 0..total {
     let x = r.read_var_i32()?;
     let y = r.read_var_i32()?;

@@ -175,11 +175,13 @@ fn rejects_pcm_it_cannot_convert() {
   }
 }
 
+/// A PTV envelope: `(fps, head points, head count as stored)`.
+type Envelope = (u32, Vec<(i32, i32)>, u32);
+
 /// One PTV voice: an optional coordinate wave and an optional envelope.
 struct PtvVoice {
   wave: Option<Vec<(u8, i8)>>,
-  /// `(fps, head points, head count as stored)`.
-  envelope: Option<(u32, Vec<(i32, i32)>, u32)>,
+  envelope: Option<Envelope>,
 }
 
 impl PtvVoice {
@@ -280,4 +282,19 @@ fn plays_a_ptv_voice_without_a_wave_as_silence() {
     let samples = play(song_with_ptv(&[voice]), 4096).unwrap();
     assert!(samples.iter().all(|&b| b == 0));
   }
+}
+
+/// `fps` divides every envelope duration, and a head count near `u32::MAX`
+/// wrapped the point count to none.
+#[test]
+fn rejects_an_envelope_it_cannot_scale() {
+  let ok = PtvVoice::wave(SQUARE).envelope(1000, &[(10, 128)]);
+  assert!(play(song_with_ptv(&[ok]), 64).is_ok());
+
+  let no_fps = PtvVoice::wave(SQUARE).envelope(0, &[(10, 128)]);
+  assert!(service().read(song_with_ptv(&[no_fps])).is_err());
+
+  let mut wrapped = PtvVoice::wave(SQUARE).envelope(1000, &[]);
+  wrapped.envelope.as_mut().unwrap().2 = u32::MAX;
+  assert!(service().read(song_with_ptv(&[wrapped])).is_err());
 }
