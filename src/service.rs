@@ -947,14 +947,13 @@ impl PxtoneService {
   }
 
   fn moo_reset_voice_on(&mut self, unit_idx: usize, woice_idx: usize) {
-    if self.woices.is_empty() {
+    // An instrument that does not exist leaves the unit as it was: the C++'s
+    // `Woice_Get` returns NULL for it and `_moo_ResetVoiceOn` returns early.
+    // Clamping played the last instrument instead (and a negative number,
+    // cast to `usize`, too).
+    if woice_idx >= self.woices.len() || unit_idx >= self.units.len() {
       return;
     }
-    if unit_idx >= self.units.len() {
-      return;
-    }
-
-    let woice_idx = woice_idx.min(self.woices.len() - 1);
 
     // Collect voice_flags from the woice
     let voice_count = self.woices[woice_idx].voices.len();

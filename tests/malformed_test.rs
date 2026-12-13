@@ -432,3 +432,35 @@ fn fits_a_noise_to_the_frames_it_rendered() {
   assert!(clamped.iter().any(|&b| b != 0));
   assert!(render(500_000) == clamped);
 }
+
+const VOICE_NO: u8 = 12;
+
+/// A VOICE_NO naming an instrument the song does not have leaves the unit on
+/// the one it has: the C++ finds no instrument and returns. Clamping picked
+/// the last one instead, for a negative number too.
+#[test]
+fn ignores_a_voice_number_out_of_range() {
+  let render = |voice_events: &[(i32, u8, u8, i32)]| {
+    let mut events = voice_events.to_vec();
+    events.push((0, 0, 1, 480));
+    let data = Song::new()
+      .master(480, 4, 120.0)
+      .units(1)
+      .chunk(b"matePTV ", &ptv(&[PtvVoice::wave(SQUARE)]))
+      .chunk(
+        b"matePTV ",
+        &ptv(&[PtvVoice::wave(&[(0, 127), (32, -127)])]),
+      )
+      .events(&events)
+      .end();
+    play(data, 4096).unwrap()
+  };
+  let first = render(&[]);
+  assert!(render(&[(0, 0, VOICE_NO, 1)]) != first);
+  for out_of_range in [2, 7, -1] {
+    assert!(
+      render(&[(0, 0, VOICE_NO, out_of_range)]) == first,
+      "voice {out_of_range}"
+    );
+  }
+}
