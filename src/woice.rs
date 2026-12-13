@@ -144,8 +144,9 @@ pub(crate) struct PcmMeta {
 /// `raw_data` in `tones_ready()` using `data_offset` and `data_size`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OggMeta {
-  pub(crate) channels: u8,
-  pub(crate) sample_rate: u32,
+  /// The frame count the material header states. Only a capacity hint: the
+  /// C++ decodes with the stream's own channels, rate and length, and never
+  /// reads the header's back.
   pub(crate) frame_count: u32,
   pub(crate) data_offset: u64,
   pub(crate) data_size: u32,
@@ -345,8 +346,8 @@ impl Woice {
       return Err(PxtoneError::UnknownFormat);
     }
 
-    let channels = r.read_u32()? as u8;
-    let sample_rate = r.read_u32()?;
+    let _channels = r.read_u32()?;
+    let _sample_rate = r.read_u32()?;
     let frame_count = r.read_u32()?;
     let size = r.read_i32()?;
     let data_offset = r.position();
@@ -357,8 +358,6 @@ impl Woice {
       tuning,
       voice_flags,
       data: VoiceData::OggVorbis(OggMeta {
-        channels,
-        sample_rate,
         frame_count,
         data_offset,
         data_size: size as u32,
@@ -496,13 +495,17 @@ impl Woice {
         }
         VoiceData::OggVorbis(ogg) => {
           let slice = &raw_data[ogg.data_offset as usize..][..ogg.data_size as usize];
-          let mut work = Pcm::create(ogg.channels, ogg.sample_rate, 16, ogg.frame_count)?;
-          decode_ogg_into(slice, work.samples_mut())?;
-          let _ = work.convert(channels, sample_rate, bits_per_sample);
-          instance.head_frames = work.head_frames;
-          instance.body_frames = work.body_frames;
-          instance.tail_frames = work.tail_frames;
-          instance.samples = frames_from_le_bytes(work.samples())?;
+          let mut work = decode_ogg(slice, ogg.frame_count)?;
+          // The C++ leaves the voice without samples when the conversion
+          // fails (a stream of more than two channels, say) and carries on:
+          // `Tone_Ready_sample` jumps to its end with `res` still `pxtnOK`.
+          // Keeping the unconverted buffer read it as 44.1 kHz stereo.
+          if work.convert(channels, sample_rate, bits_per_sample).is_ok() {
+            instance.head_frames = work.head_frames;
+            instance.body_frames = work.body_frames;
+            instance.tail_frames = work.tail_frames;
+            instance.samples = frames_from_le_bytes(work.samples())?;
+          }
         }
       }
       self.instances.push(instance);
@@ -699,28 +702,34 @@ fn update_wave_ptv(
 
 // ---- OGG Vorbis decode (lewton) ----
 //
-// Decodes into `dst` as interleaved 16 bit little endian samples, truncating
-// or leaving the tail of `dst` untouched as needed.
-fn decode_ogg_into(data: &[u8], dst: &mut [u8]) -> Result<(), PxtoneError> {
+// Decodes the whole stream as 16 bit little endian samples, with the
+// channels and rate the stream itself states, as `pxtnPulse_Oggv::Decode`
+// does (`vi->channels`, `vi->rate`, `ov_pcm_total`). The material header
+// repeats them, but nothing makes it agree: trusting it read a stereo stream
+// as mono when it said so, and a stated length of 2^28 frames allocated a
+// gigabyte for a file of a few bytes.
+fn decode_ogg(data: &[u8], frames_hint: u32) -> Result<Pcm, PxtoneError> {
   use lewton::inside_ogg::OggStreamReader;
 
   let mut reader = OggStreamReader::new(data).map_err(PxtoneError::OggVorbis)?;
+  let channels = reader.ident_hdr.audio_channels;
+  let sample_rate = reader.ident_hdr.audio_sample_rate;
 
-  let mut written = 0;
+  // The header's length saves the reallocations when it is right; capped so
+  // that a wrong one cannot reserve more than any Vorbis stream of this size
+  // decodes to (a few kilobits a second at the very least).
+  let hint = (frames_hint as usize * channels as usize * 2).min(data.len().saturating_mul(256));
+  let mut samples = Vec::new();
+  let _ = samples.try_reserve_exact(hint);
+
   while let Some(pck) = reader
     .read_dec_packet_itl()
     .map_err(PxtoneError::OggVorbis)?
   {
-    let room = (dst.len() - written) / 2;
-    let count = pck.len().min(room);
-    let (out_frames, _) = dst[written..].as_chunks_mut::<2>();
-    for (out, &sample) in out_frames.iter_mut().zip(&pck[..count]) {
-      *out = sample.to_le_bytes();
-    }
-    written += count * 2;
-    if count < pck.len() {
-      break;
-    }
+    samples
+      .try_reserve(pck.len() * 2)
+      .map_err(|_| PxtoneError::OutOfMemory)?;
+    samples.extend(pck.iter().flat_map(|s| s.to_le_bytes()));
   }
-  Ok(())
+  Pcm::from_samples(channels, sample_rate, 16, samples)
 }

@@ -346,3 +346,45 @@ fn refuses_a_delay_line_it_cannot_allocate() {
     );
   }
 }
+
+/// A `mateOGGV` chunk whose header states `channels`, `sample_rate` and
+/// `frames` for the stream `ogg`.
+fn oggv(channels: u32, sample_rate: u32, frames: u32, ogg: &[u8]) -> Vec<u8> {
+  let mut body = Vec::new();
+  body.extend_from_slice(&0u16.to_le_bytes());
+  body.extend_from_slice(&0x6000u16.to_le_bytes()); // basic key
+  body.extend_from_slice(&0u32.to_le_bytes()); // voice flags
+  body.extend_from_slice(&1.0f32.to_le_bytes()); // tuning
+  body.extend_from_slice(&channels.to_le_bytes());
+  body.extend_from_slice(&sample_rate.to_le_bytes());
+  body.extend_from_slice(&frames.to_le_bytes());
+  body.extend_from_slice(&(ogg.len() as i32).to_le_bytes());
+  body.extend_from_slice(ogg);
+  body
+}
+
+/// The C++ decodes an OGGV material with the channels, rate and length the
+/// stream states and never reads the header's back. Trusting the header read
+/// this stereo stream as mono, and a stated length of 2^28 frames allocated a
+/// gigabyte up front.
+#[test]
+fn decodes_oggv_by_the_stream_not_the_header() {
+  let ogg = std::fs::read("tests/sample/ogg/sweep_noise_stereo_44100.ogg").unwrap();
+  let render = |channels, sample_rate, frames| {
+    let data = Song::new()
+      .master(480, 4, 120.0)
+      .units(1)
+      .chunk(b"mateOGGV", &oggv(channels, sample_rate, frames, &ogg))
+      .events(&[(0, 0, 1, 480 * 4)])
+      .end();
+    play(data, 44100).unwrap()
+  };
+  let truthful = render(2, 44100, 0);
+  assert!(truthful.iter().any(|&b| b != 0));
+  for (channels, sample_rate, frames) in [(1, 44100, 0), (2, 8000, 0), (2, 44100, 1 << 28)] {
+    assert!(
+      render(channels, sample_rate, frames) == truthful,
+      "header {channels} ch, {sample_rate} Hz, {frames} frames"
+    );
+  }
+}

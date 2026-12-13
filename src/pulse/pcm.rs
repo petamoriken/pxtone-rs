@@ -46,6 +46,29 @@ impl Pcm {
     })
   }
 
+  /// Wraps decoded samples, all of them body. Fails like [`Pcm::create`] on
+  /// a bit depth it does not know, and on a channel count of 0.
+  pub(crate) fn from_samples(
+    channels: u8,
+    sample_rate: u32,
+    bits_per_sample: u8,
+    samples: Vec<u8>,
+  ) -> Result<Self, PxtoneError> {
+    if bits_per_sample != 8 && bits_per_sample != 16 || channels == 0 {
+      return Err(PxtoneError::UnknownFormat);
+    }
+    let frame_bytes = channels as usize * bits_per_sample as usize / 8;
+    Ok(Self {
+      channels,
+      sample_rate,
+      bits_per_sample,
+      head_frames: 0,
+      body_frames: (samples.len() / frame_bytes) as u32,
+      tail_frames: 0,
+      samples,
+    })
+  }
+
   pub(crate) fn samples(&self) -> &[u8] {
     &self.samples
   }
