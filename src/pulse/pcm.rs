@@ -69,6 +69,10 @@ impl Pcm {
     })
   }
 
+  pub(crate) fn into_samples(self) -> Vec<u8> {
+    self.samples
+  }
+
   pub(crate) fn samples(&self) -> &[u8] {
     &self.samples
   }

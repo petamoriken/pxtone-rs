@@ -452,7 +452,7 @@ impl PxtoneService {
       &self.frequency,
     )?;
     Ok(NoiseWave {
-      samples: pcm.samples().to_vec(),
+      samples: pcm.into_samples(),
       channels: self.dst_channels,
       sample_rate: self.dst_sample_rate,
     })

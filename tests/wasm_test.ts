@@ -487,3 +487,23 @@ Deno.test("refuses a file it cannot allocate for, without trapping (wasm)", () =
     throw new Error("a 4 GiB envelope should be refused");
   }
 });
+
+Deno.test("refuses a noise render it cannot allocate for, without trapping (wasm)", async () => {
+  const dir = join(projectRoot, "tests/sample/ptnoise");
+  const [first] = [...Deno.readDirSync(dir)].map((e) => e.name).sort();
+  const data = await Deno.readFile(join(dir, first));
+  const ptr = alloc(data.length);
+  new Uint8Array(memory.buffer, ptr, data.length).set(data);
+  // The C++ takes any rate. At 2^32 - 1 Hz the render is tens of gigabytes:
+  // the buffer size wrapped in u32 and the render wrote past it, a trap.
+  const svc = service_new(2, 0xffffffff);
+  try {
+    const [, len] = service_render_noise(svc, ptr, data.length);
+    if (len !== 0) {
+      throw new Error("an unallocatable noise render should fail");
+    }
+  } finally {
+    dealloc(ptr, data.length);
+    service_free(svc);
+  }
+});
