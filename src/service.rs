@@ -1493,16 +1493,12 @@ impl PxtoneService {
         }
       }
       EVENT_KIND_KEY => self.units[u].tone_key(ev.value),
-      EVENT_KIND_PAN_VOLUME => {
-        self.units[u].tone_pan_volume(self.dst_channels as u32, ev.value as u32)
+      EVENT_KIND_PAN_VOLUME => self.units[u].tone_pan_volume(self.dst_channels as u32, ev.value),
+      EVENT_KIND_PAN_TIME => {
+        self.units[u].tone_pan_time(self.dst_channels as u32, ev.value, self.dst_sample_rate)
       }
-      EVENT_KIND_PAN_TIME => self.units[u].tone_pan_time(
-        self.dst_channels as u32,
-        ev.value as u32,
-        self.dst_sample_rate,
-      ),
-      EVENT_KIND_VELOCITY => self.units[u].tone_velocity(ev.value as u32),
-      EVENT_KIND_VOLUME => self.units[u].tone_volume(ev.value as u32),
+      EVENT_KIND_VELOCITY => self.units[u].tone_velocity(ev.value),
+      EVENT_KIND_VOLUME => self.units[u].tone_volume(ev.value),
       EVENT_KIND_PORTAMENT => {
         let v = (ev.value as f32 * samples_per_tick) as u32;
         self.units[u].tone_portament(v);

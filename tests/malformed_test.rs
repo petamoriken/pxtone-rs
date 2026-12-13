@@ -464,3 +464,56 @@ fn ignores_a_voice_number_out_of_range() {
     );
   }
 }
+
+const PAN_VOLUME: u8 = 3;
+const VELOCITY: u8 = 4;
+
+/// Peaks of each channel over a render.
+fn peaks(samples: &[u8]) -> [i16; 2] {
+  let (frames, _) = samples.as_chunks::<4>();
+  frames.iter().fold([0, 0], |[l, r], &[l0, l1, r0, r1]| {
+    let (a, b) = (
+      i16::from_le_bytes([l0, l1]).saturating_abs(),
+      i16::from_le_bytes([r0, r1]).saturating_abs(),
+    );
+    [l.max(a), r.max(b)]
+  })
+}
+
+/// Velocity, volume and pan are signed in the C++, and each scaling step
+/// truncates toward zero. Read unsigned, a pan of -1 counted as above 64 and
+/// wrapped `128 - pan` to 129, and a negative velocity floored the scaled
+/// sample instead of truncating it.
+#[test]
+fn takes_velocity_and_pan_as_signed() {
+  let render = |setup: &[(i32, u8, u8, i32)]| {
+    let mut events = setup.to_vec();
+    events.push((0, 0, 1, 480));
+    let data = Song::new()
+      .master(480, 4, 120.0)
+      .units(1)
+      .chunk(b"matePTV ", &ptv(&[PtvVoice::wave(SQUARE)]))
+      .events(&events)
+      .end();
+    play(data, 4096).unwrap()
+  };
+  let [left, right] = peaks(&render(&[]));
+  assert_eq!(left, right);
+  // Pan -1: the left channel at 64/64, the right at -1/64 of it.
+  let [l, r] = peaks(&render(&[(0, 0, PAN_VOLUME, -1)]));
+  assert_eq!(l, left);
+  assert!(r < left / 32, "right {r} of {left}");
+  // Every step truncates toward zero, which is symmetric, so velocity -1
+  // renders exactly the negation of velocity 1. Flooring rounded the negated
+  // steps the other way.
+  let negate = |samples: Vec<u8>| -> Vec<u8> {
+    let (values, _) = samples.as_chunks::<2>();
+    values
+      .iter()
+      .flat_map(|&s| i16::from_le_bytes(s).wrapping_neg().to_le_bytes())
+      .collect()
+  };
+  let positive = render(&[(0, 0, VELOCITY, 1)]);
+  assert!(positive.iter().any(|&b| b != 0));
+  assert!(render(&[(0, 0, VELOCITY, -1)]) == negate(positive));
+}

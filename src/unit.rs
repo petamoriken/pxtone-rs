@@ -41,10 +41,12 @@ fn add_ring(dst: &mut [i32], ring: &[i32; BUFSIZE_TIMEPAN], from: usize) {
 /// keeps the hot path free of a division instruction on every target.
 ///
 /// `sign` is all ones when `x` is negative and zero otherwise. The mixing chain
-/// scales a sample by velocity, volume, pan and envelope, none of which is
-/// negative, so the sign holds for the whole chain and the caller works it out
-/// once. A step that reaches zero is unaffected: the correction the truncation
-/// needs is smaller than the divisor.
+/// scales a sample by velocity, volume, pan and envelope. Those are constant
+/// over a block, so the caller works the sign out once from the sample's and
+/// flips it for each negative factor (an event can set velocity, volume and
+/// pan below zero; the envelope never is). A step that reaches zero is
+/// unaffected: the correction the truncation needs is smaller than the
+/// divisor.
 #[inline(always)]
 fn div_pow2_i32<const SHIFT: u32>(x: i32, sign: i32) -> i32 {
   (x + (sign & ((1i32 << SHIFT) - 1))) >> SHIFT
@@ -63,6 +65,10 @@ pub(crate) struct ToneParams {
   velocity: i32,
   volume: i32,
   pan_volumes: [i32; MAX_CHANNEL],
+  /// All ones for each of velocity, volume and the two pan volumes that is
+  /// negative, so that the sign the chain carries can follow it. See
+  /// [`div_pow2_i32`].
+  flips: [i32; 4],
   /// `offset_frequency × tuning` per voice, the block-invariant half of the
   /// step [`Unit::step_advance`] adds to the sample position.
   ///
@@ -114,13 +120,13 @@ pub struct Unit {
   pub(crate) portamento_duration: u32,
 
   // Pan
-  pub(crate) pan_volumes: [u32; MAX_CHANNEL],
+  pub(crate) pan_volumes: [i32; MAX_CHANNEL],
   pub(crate) pan_delays: [u32; MAX_CHANNEL],
   pub(crate) pan_delay_buffers: [[i32; BUFSIZE_TIMEPAN]; MAX_CHANNEL],
 
   // Velocity, volume, etc.
-  pub(crate) volume: u32,
-  pub(crate) velocity: u32,
+  pub(crate) volume: i32,
+  pub(crate) velocity: i32,
   pub(crate) group_index: usize,
   pub(crate) tuning: f32,
 
@@ -148,8 +154,8 @@ impl Default for Unit {
       pan_volumes: [64; MAX_CHANNEL],
       pan_delays: [0; MAX_CHANNEL],
       pan_delay_buffers: [[0; BUFSIZE_TIMEPAN]; MAX_CHANNEL],
-      volume: EVENT_DEFAULT_VOLUME,
-      velocity: EVENT_DEFAULT_VELOCITY,
+      volume: EVENT_DEFAULT_VOLUME as i32,
+      velocity: EVENT_DEFAULT_VELOCITY as i32,
       group_index: EVENT_DEFAULT_GROUP_NO,
       tuning: EVENT_DEFAULT_TUNING,
       voice_count: 0,
@@ -185,8 +191,8 @@ impl Unit {
 
   pub(crate) fn tone_init(&mut self) {
     self.group_index = EVENT_DEFAULT_GROUP_NO;
-    self.velocity = EVENT_DEFAULT_VELOCITY;
-    self.volume = EVENT_DEFAULT_VOLUME;
+    self.velocity = EVENT_DEFAULT_VELOCITY as i32;
+    self.volume = EVENT_DEFAULT_VOLUME as i32;
     self.tuning = EVENT_DEFAULT_TUNING;
     self.portamento_duration = 0;
     self.portamento_pos = 0;
@@ -274,38 +280,42 @@ impl Unit {
     self.portamento_pos = 0;
   }
 
-  pub(crate) fn tone_pan_volume(&mut self, channels: u32, pan: u32) {
+  /// Signed, as the C++ takes it: a negative pan is below 64 and lands on the
+  /// right channel's volume, where read unsigned it was above and wrapped.
+  pub(crate) fn tone_pan_volume(&mut self, channels: u32, pan: i32) {
     self.pan_volumes[0] = 64;
     self.pan_volumes[1] = 64;
     if channels == 2 {
       if pan >= 64 {
-        self.pan_volumes[0] = 128 - pan;
+        self.pan_volumes[0] = 128i32.wrapping_sub(pan);
       } else {
         self.pan_volumes[1] = pan;
       }
     }
   }
 
-  pub(crate) fn tone_pan_time(&mut self, channels: u32, pan: u32, sample_rate: u32) {
+  /// Signed, as the C++ takes it: a negative pan delays the right channel,
+  /// where read unsigned it delayed the left.
+  pub(crate) fn tone_pan_time(&mut self, channels: u32, pan: i32, sample_rate: u32) {
     self.pan_delays[0] = 0;
     self.pan_delays[1] = 0;
     if channels == 2 {
       if pan >= 64 {
-        let v = (pan - 64).min(63);
+        let v = (pan - 64).min(63) as u32;
         self.pan_delays[0] = v * 44100 / sample_rate;
       } else {
-        let v = (64 - pan).min(63);
+        let v = 64i32.saturating_sub(pan).min(63) as u32;
         self.pan_delays[1] = v * 44100 / sample_rate;
       }
     }
   }
 
   #[inline]
-  pub(crate) fn tone_velocity(&mut self, val: u32) {
+  pub(crate) fn tone_velocity(&mut self, val: i32) {
     self.velocity = val;
   }
   #[inline]
-  pub(crate) fn tone_volume(&mut self, val: u32) {
+  pub(crate) fn tone_volume(&mut self, val: i32) {
     self.volume = val;
   }
   #[inline]
@@ -382,15 +392,19 @@ impl Unit {
     };
 
     // Velocity, volume and pan in turn, each truncating, as the C++ does.
-    // Largest intermediate is 32767 × 128, well inside i32. The sign holds
-    // for the whole chain, so it is taken once.
-    let (sign0, sign1) = (w0 >> 31, w1 >> 31);
-    let mut w0 = div_pow2_i32::<7>(w0 * params.velocity, sign0);
-    let mut w1 = div_pow2_i32::<7>(w1 * params.velocity, sign1);
-    w0 = div_pow2_i32::<7>(w0 * params.volume, sign0);
-    w1 = div_pow2_i32::<7>(w1 * params.volume, sign1);
-    w0 = div_pow2_i32::<6>(w0 * params.pan_volumes[0], sign0);
-    w1 = div_pow2_i32::<6>(w1 * params.pan_volumes[1], sign1);
+    // The sign is the sample's, flipped by each negative factor; see
+    // `div_pow2_i32`. Wrapping, as the C++'s `int` does in practice for
+    // factors an event can set as large as it likes.
+    let [flip_velocity, flip_volume, flip_pan0, flip_pan1] = params.flips;
+    let (mut sign0, mut sign1) = (w0 >> 31 ^ flip_velocity, w1 >> 31 ^ flip_velocity);
+    let mut w0 = div_pow2_i32::<7>(w0.wrapping_mul(params.velocity), sign0);
+    let mut w1 = div_pow2_i32::<7>(w1.wrapping_mul(params.velocity), sign1);
+    (sign0, sign1) = (sign0 ^ flip_volume, sign1 ^ flip_volume);
+    w0 = div_pow2_i32::<7>(w0.wrapping_mul(params.volume), sign0);
+    w1 = div_pow2_i32::<7>(w1.wrapping_mul(params.volume), sign1);
+    (sign0, sign1) = (sign0 ^ flip_pan0, sign1 ^ flip_pan1);
+    w0 = div_pow2_i32::<6>(w0.wrapping_mul(params.pan_volumes[0]), sign0);
+    w1 = div_pow2_i32::<6>(w1.wrapping_mul(params.pan_volumes[1]), sign1);
 
     if params.has_envelope[v] {
       w0 = div_pow2_i32::<7>(w0 * vt.envelope_volume, sign0);
@@ -709,9 +723,15 @@ impl Unit {
     let envelope_of = |v: usize| instances.get(v).is_some_and(|vi| vi.envelope_size > 0);
     let body_of = |v: usize| instances.get(v).map_or(0.0, |vi| vi.body_frames as f64);
     ToneParams {
-      velocity: self.velocity as i32,
-      volume: self.volume as i32,
-      pan_volumes: [self.pan_volumes[0] as i32, self.pan_volumes[1] as i32],
+      velocity: self.velocity,
+      volume: self.volume,
+      pan_volumes: self.pan_volumes,
+      flips: [
+        self.velocity >> 31,
+        self.volume >> 31,
+        self.pan_volumes[0] >> 31,
+        self.pan_volumes[1] >> 31,
+      ],
       steps: [
         self.tones[0].offset_frequency * self.tuning,
         self.tones[1].offset_frequency * self.tuning,
