@@ -1,4 +1,4 @@
-use crate::buffer::filled;
+use crate::buffer::zeroed;
 use crate::error::PxtoneError;
 use crate::reader::Reader;
 use crate::unit::{MAX_GROUP_COUNT, MixPlanes};
@@ -98,8 +98,8 @@ impl Delay {
     self.buffer_size = length as usize;
 
     if self.buffer_size > 0 {
-      self.bufs[0] = filled(0i32, self.buffer_size)?;
-      self.bufs[1] = filled(0i32, self.buffer_size)?;
+      self.bufs[0] = zeroed(self.buffer_size)?;
+      self.bufs[1] = zeroed(self.buffer_size)?;
     }
     Ok(())
   }

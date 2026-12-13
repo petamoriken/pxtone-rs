@@ -1,3 +1,4 @@
+use crate::buffer::zeroed;
 use crate::error::PxtoneError;
 use crate::event::EVENT_DEFAULT_BASIC_KEY;
 use crate::pulse::frequency::FrequencyTable;
@@ -184,12 +185,18 @@ impl VoiceInstance {
 
 /// Reinterprets an interleaved stereo 16-bit little-endian PCM byte buffer as frames.
 /// A trailing partial frame (if any) is dropped.
-fn frames_from_le_bytes(bytes: &[u8]) -> Vec<[i16; 2]> {
+fn frames_from_le_bytes(bytes: &[u8]) -> Result<Vec<[i16; 2]>, PxtoneError> {
   let (frames, _) = bytes.as_chunks::<4>();
-  frames
-    .iter()
-    .map(|&[l0, l1, r0, r1]| [i16::from_le_bytes([l0, l1]), i16::from_le_bytes([r0, r1])])
-    .collect()
+  let mut out = Vec::new();
+  out
+    .try_reserve_exact(frames.len())
+    .map_err(|_| PxtoneError::OutOfMemory)?;
+  out.extend(
+    frames
+      .iter()
+      .map(|&[l0, l1, r0, r1]| [i16::from_le_bytes([l0, l1]), i16::from_le_bytes([r0, r1])]),
+  );
+  Ok(out)
 }
 
 // ---- Woice ----
@@ -467,7 +474,7 @@ impl Woice {
           instance.head_frames = work.head_frames;
           instance.body_frames = work.body_frames;
           instance.tail_frames = work.tail_frames;
-          instance.samples = frames_from_le_bytes(work.samples());
+          instance.samples = frames_from_le_bytes(work.samples())?;
         }
         VoiceData::Coordinate { wave, .. } => {
           let body_frames = PTV_BODY_FRAMES;
@@ -485,7 +492,7 @@ impl Woice {
           let body_frames = noise.frame_count_44k;
           let pcm = build_noise(noise, channels, sample_rate, bits_per_sample, frequency)?;
           instance.body_frames = body_frames;
-          instance.samples = frames_from_le_bytes(pcm.samples());
+          instance.samples = frames_from_le_bytes(pcm.samples())?;
         }
         VoiceData::OggVorbis(ogg) => {
           let slice = &raw_data[ogg.data_offset as usize..][..ogg.data_size as usize];
@@ -495,7 +502,7 @@ impl Woice {
           instance.head_frames = work.head_frames;
           instance.body_frames = work.body_frames;
           instance.tail_frames = work.tail_frames;
-          instance.samples = frames_from_le_bytes(work.samples());
+          instance.samples = frames_from_le_bytes(work.samples())?;
         }
       }
       self.instances.push(instance);
@@ -525,7 +532,7 @@ impl Woice {
           inst.envelope_size = 1;
         }
 
-        inst.envelope = vec![0u8; inst.envelope_size as usize];
+        inst.envelope = zeroed(inst.envelope_size as usize)?;
 
         // Convert points to sample_rate scale
         let pts: Vec<(i32, i32)> = env.points[..env.head_count as usize]

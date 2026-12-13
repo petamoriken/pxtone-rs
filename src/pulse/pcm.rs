@@ -1,8 +1,9 @@
 // PCM buffer (pxtnPulse_PCM)
 // RIFF WAV loading and channel/bit-depth/sample-rate conversion
 
+use crate::buffer::{filled, zeroed};
 use crate::error::PxtoneError;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 #[derive(Debug)]
 pub(crate) struct Pcm {
@@ -25,8 +26,10 @@ impl Pcm {
     if bits_per_sample != 8 && bits_per_sample != 16 {
       return Err(PxtoneError::UnknownFormat);
     }
-    let size = (sample_count * bits_per_sample as u32 * channels as u32 / 8) as usize;
-    let fill = if bits_per_sample == 8 { 128u8 } else { 0u8 };
+    // In `u64`, where the `u32` product wrapped and sized the buffer short of
+    // the frames it claims to hold.
+    let size = sample_count as u64 * bits_per_sample as u64 * channels as u64 / 8;
+    let size = usize::try_from(size).map_err(|_| PxtoneError::OutOfMemory)?;
     Ok(Self {
       channels,
       sample_rate,
@@ -34,7 +37,12 @@ impl Pcm {
       head_frames: 0,
       body_frames: sample_count,
       tail_frames: 0,
-      samples: vec![fill; size],
+      // 8 bit samples are unsigned, silence at 128.
+      samples: if bits_per_sample == 8 {
+        filled(128u8, size)?
+      } else {
+        zeroed(size)?
+      },
     })
   }
 
@@ -71,7 +79,7 @@ impl Pcm {
     let work = match (self.channels, new_ch) {
       // mono → stereo
       (1, 2) => {
-        let mut w = vec![0u8; total * self.bits_per_sample as usize / 8 * 2];
+        let mut w = zeroed(total * self.bits_per_sample as usize / 8 * 2)?;
         match self.bits_per_sample {
           8 => {
             for (i, &b) in self.samples.iter().enumerate() {
@@ -100,7 +108,7 @@ impl Pcm {
       }
       // stereo → mono
       (2, 1) => {
-        let mut w = vec![0u8; total * self.bits_per_sample as usize / 8 / 2];
+        let mut w = zeroed(total * self.bits_per_sample as usize / 8 / 2)?;
         match self.bits_per_sample {
           8 => {
             for (i, item) in w.iter_mut().enumerate().take(total / 2) {
@@ -144,7 +152,7 @@ impl Pcm {
     let work = match (self.bits_per_sample, new_bits_per_sample) {
       // 16 → 8
       (16, 8) => {
-        let mut w = vec![0u8; total / 2];
+        let mut w = zeroed(total / 2)?;
         for (i, item) in w.iter_mut().enumerate() {
           let v = i16::from_le_bytes([self.samples[i * 2], self.samples[i * 2 + 1]]);
           *item = ((v as i32 / 0x100) + 128) as u8;
@@ -153,7 +161,7 @@ impl Pcm {
       }
       // 8 → 16
       (8, 16) => {
-        let mut w = vec![0u8; total * 2];
+        let mut w = zeroed(total * 2)?;
         #[cfg(target_feature = "simd128")]
         // SAFETY: wasm32 linear memory allows unaligned SIMD access
         unsafe {
@@ -198,7 +206,7 @@ impl Pcm {
     // Frames come from the summed byte count, not from the sum of the three
     // frame counts, and the two need not agree.
     let new_total = (head_size + body_size + tail_size) / bytes_per_sample;
-    let mut work = vec![0u8; new_total * bytes_per_sample];
+    let mut work = zeroed(new_total * bytes_per_sample)?;
     for a in 0..new_total {
       let b = (a as f64 * self.sample_rate as f64 / new_sample_rate as f64) as usize;
       // The C++ reads past its source here rather than clamping.
